@@ -22,15 +22,18 @@ type Handset struct {
 	CommandStationID uint   `json:"commandStationId"`
 	Protocol         string `json:"protocol"`
 	// Paired is false for a connected handset that nobody has paired.
-	Paired           bool                      `json:"paired"`
-	UserID           uint                      `json:"userId,omitempty"`
-	UserLogin        string                    `json:"userLogin,omitempty"`
-	Name             string                    `json:"name,omitempty"`
-	Hostname         string                    `json:"hostname,omitempty"`
-	IP               string                    `json:"ip,omitempty"`
-	Online           bool                      `json:"online"`
-	IdleBraked       bool                      `json:"idleBraked"`
-	PairedAt         int64                     `json:"pairedAt,omitempty"`
+	Paired     bool   `json:"paired"`
+	UserID     uint   `json:"userId,omitempty"`
+	UserLogin  string `json:"userLogin,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Hostname   string `json:"hostname,omitempty"`
+	IP         string `json:"ip,omitempty"`
+	Online     bool   `json:"online"`
+	IdleBraked bool   `json:"idleBraked"`
+	PairedAt   int64  `json:"pairedAt,omitempty"`
+	// ByCode is true when a pairing code made this session, not a registration.
+	// The page that shows the code waits for such a handset.
+	ByCode           bool                      `json:"byCode"`
 	LastSeenAt       int64                     `json:"lastSeenAt"`
 	ExpiresAt        int64                     `json:"expiresAt,omitempty"`
 	AllowAllVehicles bool                      `json:"allowAllVehicles"`
@@ -72,6 +75,7 @@ func (s *Remote) ListStationHandsets(ctx context.Context, layoutID, csID uint) (
 			Name:             sess.Name,
 			IP:               sess.IP,
 			PairedAt:         sess.PairedAt,
+			ByCode:           sess.PairingCode != "" || sess.PairingCV3 != 0,
 			LastSeenAt:       sess.LastSeenAt,
 			AllowAllVehicles: sess.AllowAllVehicles,
 			AllowedVehicles:  vehicleRefs(roster, sess.VehicleIDs),

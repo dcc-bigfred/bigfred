@@ -1,15 +1,10 @@
 {
   "title": "Handgeräte",
-  "subtitle": "Koppeln Sie einen externen Piloten mit BigFred",
+  "subtitle": "Ihre Handgeräte auf dieser Anlage",
   "alerts": {
     "noServer": "Keine Zentrale auf dieser Anlage hat einen Piloten-Server aktiviert. Bitte einen Administrator bitten, ihn unter",
-    "commandStationLink": "Zentralen"
-  },
-  "sections": {
-    "status": "Status",
-    "scope": "Fahrzeugumfang",
-    "clients": "Verbundene Piloten",
-    "protocol": "Pilotentyp"
+    "commandStationLink": "Zentralen",
+    "notLive": "Keine Verbindung zum Server. Die Liste wird nicht aktualisiert."
   },
   "fields": {
     "commandStation": "Zentrale",
@@ -21,37 +16,73 @@
   },
   "protocol": {
     "z21": "ROCO Z21 (Multimaus)",
-    "withrottle": "WiFred",
-    "pendingBadge": "Ausstehend"
+    "withrottle": "LongFred, WiFred, Engine Driver"
   },
-  "status": {
-    "paired": "Gekoppelt",
-    "notPaired": "Nicht gekoppelt",
-    "clientKey": "Pilot: {{key}}",
-    "pairedAt": "Gekoppelt am {{time}}",
-    "lastSeenAt": "Zuletzt aktiv {{time}}",
-    "keepaliveHint": "Nach {{seconds}} Sekunden ohne Kommunikation des Piloten mit BigFred werden die Züge gebremst"
+  "state": {
+    "online": "Online",
+    "offline": "Offline",
+    "idleBraked": "Gebremst (inaktiv)",
+    "unpaired": "Nicht gekoppelt"
   },
-  "clients": {
-    "empty": "Keine aktiven Piloten-Verbindungen.",
-    "pairedYes": "Gekoppelt",
-    "pairedNo": "Nicht gekoppelt",
-    "idleBraked": "Gebremst (Leerlauf)",
-    "sessionExpires": "Sitzung läuft ab {{time}}",
-    "columns": {
-      "protocol": "Typ",
-      "endpoint": "IP:Port",
-      "paired": "Kopplung",
-      "user": "Benutzer",
-      "lastSeen": "Zuletzt aktiv",
-      "connected": "Verbunden seit",
-      "status": "Status",
-      "actions": "Aktionen"
-    }
+  "list": {
+    "empty": "Sie haben keine gekoppelten Handgeräte an dieser Zentrale.",
+    "lastSeen": "zuletzt {{age}}",
+    "vehicles": "Fahrzeuge mit den Adressen: {{addresses}}"
+  },
+  "report": {
+    "age": "Vom Handgerät gemeldet {{age}}"
+  },
+  "ping": {
+    "lost": "keine Antwort"
+  },
+  "charge": {
+    "idle": "lädt nicht",
+    "pre": "Vorladung",
+    "fast": "lädt",
+    "done": "voll"
+  },
+  "roaming": {
+    "unsupported": "vom Handgerät nicht unterstützt",
+    "off": "vom AP nicht angeboten",
+    "on": "in Verwendung"
+  },
+  "details": {
+    "protocol": "Typ",
+    "clientKey": "Kennung",
+    "hostname": "Hostname",
+    "firmware": "Firmware",
+    "charge": "Laden",
+    "ssid": "WLAN",
+    "accessPoint": "Access Point",
+    "onChannel": "{{ap}}, Kanal {{channel}}",
+    "roaming": "Fast Roaming",
+    "address": "IP-Adresse",
+    "dhcp": "DHCP",
+    "static": "statisch",
+    "gateway": "Gateway",
+    "pairedAt": "Gekoppelt",
+    "expiresAt": "Sitzung läuft ab",
+    "brake": "Totmann",
+    "brakeSecs": "bremst nach {{seconds}} s ohne Kontakt"
+  },
+  "add": {
+    "title": "Handgerät hinzufügen",
+    "longfredHint": "Ein LongFred mit gespeichertem Login und PIN fügt sich beim Verbinden mit BigFred selbst hinzu. Andere Handgeräte und ein LongFred ohne Konto brauchen einen Code.",
+    "unpairFirst": "Ein anderes Handgerät als ein LongFred, das schon in der Liste steht, muss zuerst entkoppelt werden."
+  },
+  "scope": {
+    "title": "Fahrzeuge von {{name}}"
+  },
+  "unpair": {
+    "title": "{{name}} entkoppeln?",
+    "locosStop": "Fahrende Lokomotiven, die dieses Handgerät steuert, machen einen Nothalt.",
+    "mayReturn": "Ein Handgerät mit gespeichertem Login und PIN kann sich wieder koppeln.",
+    "needsCode": "Für die weitere Nutzung muss ein neuer Code eingegeben werden.",
+    "blockHint": "Um den Besitzer dauerhaft auszusperren, deaktivieren Sie das Konto."
   },
   "pending": {
-    "title": "Kopplungscode",
     "expires": "Kopplungscode läuft ab in {{seconds}} s",
+    "expired": "Der Code ist abgelaufen. Brechen Sie die Kopplung ab und erzeugen Sie einen neuen.",
     "z21": {
       "or": "oder"
     }
@@ -61,13 +92,36 @@
       "instructions": "Code über Funktionstasten auf dem Ziffernblock eingeben oder CV3 und CV4 im Programmiermodus auf einer beliebigen Lokomotive setzen. Die Werte werden nicht auf dem Fahrzeug gespeichert — nur zur Kopplung."
     },
     "withrottle": {
-      "instructions": "Wählen Sie die Lokomotive „Pair with BigFred” (Adresse 3) aus der Lokliste und drücken Sie für jede Ziffer die Funktionstasten F0–F9 (z. B. 1 2 2 1 4 5), um den Kopplungscode auf der temporären Lokomotive einzugeben, oder\n• Setzen Sie den Gerätenamen auf den sechsstelligen Code ohne Leerzeichen."
+      "instructions": "LongFred ohne Konto: „Koppeln“ im Menü Server wählen und den Code eingeben.\n\nAndere Handgeräte: Wählen Sie die Lokomotive „Pair with BigFred” (Adresse 3) aus der Lokliste und drücken Sie für jede Ziffer die Funktionstasten F0–F9 (z. B. 1 2 2 1 4 5), um den Kopplungscode auf der temporären Lokomotive einzugeben, oder\n• Setzen Sie den Gerätenamen auf den sechsstelligen Code ohne Leerzeichen."
+    }
+  },
+  "admin": {
+    "title": "Handgeräte auf der Anlage",
+    "subtitle": "Alle gekoppelten und verbundenen Handgeräte",
+    "filter": "Filter: Besitzer, Name, IP…",
+    "empty": "Auf dieser Anlage gibt es keine Handgeräte.",
+    "noMatch": "Kein Handgerät passt zum Filter.",
+    "now": "jetzt",
+    "details": "Details",
+    "columns": {
+      "owner": "Besitzer",
+      "handset": "Handgerät",
+      "station": "Zentrale",
+      "state": "Zustand",
+      "signal": "Signal",
+      "battery": "Akku",
+      "ping": "Ping",
+      "ip": "IP-Adresse",
+      "lastSeen": "Zuletzt"
     }
   },
   "actions": {
+    "add": "Handgerät hinzufügen",
+    "showCode": "Kopplungscode anzeigen",
     "generatePairing": "Kopplungscode erzeugen",
     "cancelPairing": "Kopplung abbrechen",
-    "removePairedHandset": "Gekoppelten Piloten entfernen",
-    "unpair": "Pilot trennen"
+    "editScope": "Fahrzeuge ändern",
+    "unpair": "Entkoppeln",
+    "disconnect": "Trennen"
   }
 }

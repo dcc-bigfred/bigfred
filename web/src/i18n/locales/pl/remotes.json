@@ -1,15 +1,10 @@
 {
   "title": "Piloty",
-  "subtitle": "Sparuj zewnętrzny pilot z BigFredem",
+  "subtitle": "Twoje piloty na tej makiecie",
   "alerts": {
     "noServer": "Żadna centralka na tej makiecie nie ma włączonego serwera pilota. Poproś administratora o włączenie w",
-    "commandStationLink": "Centralkach"
-  },
-  "sections": {
-    "status": "Status",
-    "scope": "Zakres pojazdów",
-    "clients": "Podłączone piloty",
-    "protocol": "Typ pilota"
+    "commandStationLink": "Centralkach",
+    "notLive": "Brak połączenia z serwerem. Lista nie odświeża się na bieżąco."
   },
   "fields": {
     "commandStation": "Centralka",
@@ -21,37 +16,73 @@
   },
   "protocol": {
     "z21": "ROCO Z21 (Multimaus)",
-    "withrottle": "WiFred",
-    "pendingBadge": "Oczekuje"
+    "withrottle": "LongFred, WiFred, Engine Driver"
   },
-  "status": {
-    "paired": "Sparowany",
-    "notPaired": "Niesparowany",
-    "clientKey": "Pilot: {{key}}",
-    "pairedAt": "Sparowano {{time}}",
-    "lastSeenAt": "Ostatnia aktywność {{time}}",
-    "keepaliveHint": "Po {{seconds}} sekundach pilota nie komunikującego się z BigFred składy zostają zahamowane"
-  },
-  "clients": {
-    "empty": "Brak aktywnych połączeń z pilotami.",
-    "pairedYes": "Sparowany",
-    "pairedNo": "Niesparowany",
+  "state": {
+    "online": "Online",
+    "offline": "Offline",
     "idleBraked": "Zahamowano (bezczynność)",
-    "sessionExpires": "Sesja wygasa {{time}}",
-    "columns": {
-      "protocol": "Typ",
-      "endpoint": "Adres IP:port",
-      "paired": "Parowanie",
-      "user": "Użytkownik",
-      "lastSeen": "Ostatnia aktywność",
-      "connected": "Czas połączenia",
-      "status": "Stan",
-      "actions": "Akcje"
-    }
+    "unpaired": "Niesparowany"
+  },
+  "list": {
+    "empty": "Nie masz sparowanych pilotów na tej centralce.",
+    "lastSeen": "ostatnio {{age}}",
+    "vehicles": "Pojazdy o adresach: {{addresses}}"
+  },
+  "report": {
+    "age": "Zgłoszone przez pilot {{age}}"
+  },
+  "ping": {
+    "lost": "brak odpowiedzi"
+  },
+  "charge": {
+    "idle": "nie ładuje",
+    "pre": "ładowanie wstępne",
+    "fast": "ładuje",
+    "done": "naładowana"
+  },
+  "roaming": {
+    "unsupported": "nieobsługiwane przez pilot",
+    "off": "nieoferowane przez AP",
+    "on": "w użyciu"
+  },
+  "details": {
+    "protocol": "Typ",
+    "clientKey": "Identyfikator",
+    "hostname": "Nazwa w sieci",
+    "firmware": "Oprogramowanie",
+    "charge": "Ładowanie",
+    "ssid": "Sieć Wi-Fi",
+    "accessPoint": "Punkt dostępowy",
+    "onChannel": "{{ap}}, kanał {{channel}}",
+    "roaming": "Fast roaming",
+    "address": "Adres IP",
+    "dhcp": "DHCP",
+    "static": "statyczny",
+    "gateway": "Brama",
+    "pairedAt": "Sparowano",
+    "expiresAt": "Sesja wygasa",
+    "brake": "Czuwak",
+    "brakeSecs": "hamowanie po {{seconds}} s bez łączności"
+  },
+  "add": {
+    "title": "Dodaj pilot",
+    "longfredHint": "LongFred z zapisanym loginem i PIN-em doda się sam po połączeniu z BigFred. Kod jest potrzebny pozostałym pilotom i LongFredowi bez konta.",
+    "unpairFirst": "Pilot innego typu niż LongFred, który jest już na liście, trzeba najpierw odparować."
+  },
+  "scope": {
+    "title": "Pojazdy pilota {{name}}"
+  },
+  "unpair": {
+    "title": "Odparować {{name}}?",
+    "locosStop": "Jadące lokomotywy prowadzone przez ten pilot zatrzymają się awaryjnie.",
+    "mayReturn": "Pilot z zapisanym loginem i PIN-em może sparować się ponownie.",
+    "needsCode": "Aby użyć go znowu, trzeba będzie wpisać nowy kod.",
+    "blockHint": "Aby trwale odciąć właściciela, dezaktywuj jego konto."
   },
   "pending": {
-    "title": "Kod parowania",
     "expires": "Kod parowania wygasa za {{seconds}} s",
+    "expired": "Kod wygasł. Anuluj parowanie i wygeneruj nowy.",
     "z21": {
       "or": "lub"
     }
@@ -61,13 +92,36 @@
       "instructions": "Wpisz kod na klawiaturze numerycznej (klawisze funkcyjne) lub w ustawieniach programowania jako CV3 i CV4 na dowolnej lokomotywie. Wartości nie zostaną zapisane na pojeździe — służą wyłącznie do sparowania pilota z Twoim kontem w BigFred."
     },
     "withrottle": {
-      "instructions": "Wybierz lokomotywę „Pair with BigFred” (adres 3) z listy lokomotyw i naciśnij klawisze funkcyjne F0–F9 dla każdej cyfry (np. 1 2 2 1 4 5) aby wpisać kod parujący na tymczasowej lokomotywie, lub\n• Ustaw nazwę swojego urządzenia na sześciocyfrowy kod bez spacji."
+      "instructions": "LongFred bez konta: wybierz „Paruj” w menu Serwer i wpisz kod.\n\nInne piloty: Wybierz lokomotywę „Pair with BigFred” (adres 3) z listy lokomotyw i naciśnij klawisze funkcyjne F0–F9 dla każdej cyfry (np. 1 2 2 1 4 5) aby wpisać kod parujący na tymczasowej lokomotywie, lub\n• Ustaw nazwę swojego urządzenia na sześciocyfrowy kod bez spacji."
+    }
+  },
+  "admin": {
+    "title": "Piloty na makiecie",
+    "subtitle": "Wszystkie sparowane i połączone piloty",
+    "filter": "Filtruj: właściciel, nazwa, IP…",
+    "empty": "Brak pilotów na tej makiecie.",
+    "noMatch": "Żaden pilot nie pasuje do filtra.",
+    "now": "teraz",
+    "details": "Szczegóły",
+    "columns": {
+      "owner": "Właściciel",
+      "handset": "Pilot",
+      "station": "Centralka",
+      "state": "Stan",
+      "signal": "Zasięg",
+      "battery": "Bateria",
+      "ping": "Ping",
+      "ip": "Adres IP",
+      "lastSeen": "Ostatnio"
     }
   },
   "actions": {
+    "add": "Dodaj pilot",
+    "showCode": "Pokaż kod parowania",
     "generatePairing": "Wygeneruj kod parowania",
     "cancelPairing": "Anuluj parowanie",
-    "removePairedHandset": "Usuń sparowanego pilota",
-    "unpair": "Rozłącz pilot"
+    "editScope": "Zmień pojazdy",
+    "unpair": "Odparuj",
+    "disconnect": "Odłącz"
   }
 }

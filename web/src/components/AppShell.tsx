@@ -19,6 +19,7 @@ import MapIcon from "@mui/icons-material/Map";
 import AccountTreeIcon from "@mui/icons-material/AccountTree";
 import DirectionsRailwayIcon from "@mui/icons-material/DirectionsRailway";
 import ViewListIcon from "@mui/icons-material/ViewList";
+import SettingsRemoteIcon from "@mui/icons-material/SettingsRemote";
 import HistoryIcon from "@mui/icons-material/History";
 import PersonIcon from "@mui/icons-material/Person";
 import HandshakeIcon from "@mui/icons-material/Handshake";
@@ -147,6 +148,16 @@ function AppShellContent() {
         icon: <ViewListIcon fontSize="small" />,
         onClick: () => navigate("/admin/dcc-bus/slots"),
       },
+      ...(capabilities.remotesInMenu
+        ? [
+            {
+              id: "handsets",
+              label: t("nav.administration.handsets"),
+              icon: <SettingsRemoteIcon fontSize="small" />,
+              onClick: () => navigate("/admin/handsets"),
+            },
+          ]
+        : []),
       {
         id: "rentals",
         label: t("nav.administration.rentals"),

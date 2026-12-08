@@ -259,6 +259,11 @@ func TestTwoHandsetsOfOneUserDoNotCompete(t *testing.T) {
 	if got := h.uuidsOf("alice", 0); !slices.Equal(got, []string{uuidA, uuidB}) {
 		t.Fatalf("alice's handsets = %v", got)
 	}
+	for _, hs := range h.status("alice", 0).Handsets {
+		if want := hs.UUID == uuidB; hs.ByCode != want {
+			t.Fatalf("%s: byCode=%v, want %v", hs.UUID, hs.ByCode, want)
+		}
+	}
 }
 
 func TestHandsetPairingPicksTheStationOfThePort(t *testing.T) {

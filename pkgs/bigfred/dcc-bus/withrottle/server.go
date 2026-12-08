@@ -267,6 +267,9 @@ func (s *Server) writeLine(key, line string) error {
 
 func (s *Server) onPaired(ctx context.Context, clientKey string, active *contract.RemoteSessionWire) {
 	s.clearVirtualLoco(clientKey)
+	// The locos stopped with the previous session. A direction command must not
+	// bring their speed back.
+	s.registry.wire.ForgetSpeeds(clientKey)
 	if s.registry.sentinelAcquired(clientKey) {
 		throttleID := s.registry.sentinelThrottleID(clientKey)
 		for _, line := range buildSentinelReleaseLines(throttleID, s.cfg.PairingAddr) {

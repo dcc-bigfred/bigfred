@@ -2,6 +2,40 @@
 
 How BigFred pairs, tracks and shows handsets (LongFred, WiThrottle apps, Z21 LAN).
 
+## What changed (December 2026)
+
+A user could have one paired handset per command station. A second LongFred with the
+same login was refused, and a Z21 app that changed its UDP port had to wait a minute.
+
+| Now | Section |
+|---|---|
+| Any number of handsets per user; each is listed and unpaired on its own | [Pairing](#pairing) |
+| A LongFred has a permanent UUID and pairs with one HTTP request | [Handset API](#handset-api) |
+| A LongFred reports battery, signal and network once a minute | [Report](#report) |
+| Admins see every handset of the layout with owner, signal, battery and ping, and can disconnect it | [Lists in the web UI](#lists-in-the-web-ui) |
+| Both lists change live over the websocket | [Lists in the web UI](#lists-in-the-web-ui) |
+| A handset that goes silent stops only its own trains | [Who drives a loco](#who-drives-a-loco-and-when-it-stops) |
+
+**Versions.** Update in this order:
+
+| # | Repository | Branch or tag | What |
+|---|---|---|---|
+| 1 | `proto` | `go/v0.1.4` (released) | Peer address of a WiThrottle session |
+| 2 | `bigfred` | `feat/multiple-handsets` | Everything on this page. Also raises SQLite to 1.59 through `proto` |
+| 2 | `bigfred-wizard` | `feat/multiple-handsets` | Adds a handset or pairs one again. Needs the new `remotes/status`, so update it together with BigFred |
+| 3 | `longfred-software` | `feat/handset-uuid-report` | UUID, registration, reports |
+| 3 | `longfred-service-app` | `feat/handset-uuid` | Reads the UUID over USB. Update it together with the firmware |
+| – | `programming-center` | `chore/proto-v0.1.4` | CI uses the same `proto`; no change in behaviour |
+| – | `docs` | `docs/multiple-handsets` | User and admin guides |
+
+- New firmware needs a new BigFred; with an older one the handset says "Update
+  BigFred". The endpoints that only the old firmware used
+  (`/api/v1/remotes/handset-pairing`, `handset-session`) are gone.
+- A LongFred paired before the update pairs again under its UUID. Its saved Wi-Fi and
+  login stay. The old session expires by itself.
+- Nothing changes for Z21 handsets and other WiThrottle clients; they do not need this
+  API.
+
 ## Pairing
 
 A user can have any number of handsets on a command station. Pairing one never
@@ -20,10 +54,13 @@ touches another.
 - The web UI keeps one pending code per user and command station, valid for 5
   minutes. A handset that registers itself does not use or cancel it.
 - **Unpairing is not a block.** A LongFred with a saved login pairs again when it
-  reconnects or tries to drive. Deactivating the account keeps it out.
+  reconnects or its operator drives. Its locos then start from speed 0. Deactivating the account keeps it out.
 - A handset that is already paired does not take a code typed with the function
   keys; unpair it first. A LongFred that pairs again replaces its own session, also
   one of another user.
+- The server answers heartbeats (`*`), at most every half period. A LongFred that hears
+  nothing for two periods takes the connection for dead; with a train at steady speed
+  that used to happen every 20 s.
 - Z21 sessions live in Redis longer than their 60 s, so that a handset survives a
   restart of `dcc-bus`. A minute after the start `dcc-bus` drops those that have not
   spoken since.
@@ -103,6 +140,20 @@ Authorization: Bearer <token>
 - The token is an HMAC of the UUID with the server secret. It does not change between
   calls and allows nothing but reports for that handset.
 
+What a LongFred sends:
+
+| | ESP32-C6 (v1a, MarkWTech) | v1b, RTL8811AU / RTL8852BU | v1b, AIC8800 |
+|---|---|---|---|
+| Battery | If the board measures it | Yes | Yes |
+| `charge` | Boards with the SGM41511 charger | Yes | Yes |
+| `rssi` | Live | Live | Left out: the driver knows only the value from the scan |
+| `roaming` | `unsupported` | `on` or `off`, from the current AP | `unsupported` |
+
+The first report follows a new pairing at once. The period is
+`HANDSET_REPORT_PERIOD_S` in the firmware (`crates/app/src/config/network.rs`), set at
+build time. After a 401 or 404 the handset stops reporting until it registers again, so
+a report never brings back a handset that was unpaired.
+
 Code: `server/http/handset_api.go`, `server/cmd/remote_api.go`,
 `contract/handset.go`.
 
@@ -179,3 +230,35 @@ Two per-user rules stay as they were:
 Code: `dcc-bus/state/loco_store.go` (`Drive`, `DrivenBy`), `dcc-bus/cmd/handset_drive.go`
 (`drivenByOther`), `dcc-bus/slotlease/leaser.go` (`stopIfDriver`). Tests:
 `dcc-bus/cmd/driver_test.go`.
+
+## Limits
+
+- Unpairing does not block a handset; see [Pairing](#pairing).
+- A Z21 handset has no permanent identity. With a new port (or a new address, with IP
+  stickiness) it is a new handset and needs a new code.
+- The vehicle cap and single-vehicle control are per user, not per handset.
+- The direction command of a WiThrottle handset that has not set a speed yet is sent
+  with speed 0. Selecting a loco on a LongFred therefore stops it when somebody else is
+  driving it.
+- The handset API is plain HTTP, like the web UI on the local network. Login and PIN
+  cross the network unencrypted.
+
+## Verification
+
+Done on a computer:
+
+- Go tests for pairing, the API and its limits, stop rules, Z21 compatibility, the
+  websocket feed and access rights; unit tests of the web UI, the wizard, the firmware
+  and the service app.
+- BigFred, a simulated command station and two LongFred emulators with one login: both
+  register and report, one dies while the other drives on, the next report comes after
+  60 s, an admin disconnects one, its operator drives and it pairs again from speed 0.
+- A LongFred emulator pairing with a code, and one with a wrong PIN (one request, one
+  message).
+- Both web pages in a browser, live, also at phone width.
+
+Not done, needs hardware:
+
+- Two LongFreds on one account, one of them leaving Wi-Fi range.
+- A WLANmaus or the Z21 app next to a LongFred.
+- Battery, signal, roaming and ping values of real boards.

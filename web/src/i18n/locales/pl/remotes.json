@@ -92,7 +92,7 @@
       "instructions": "Wpisz kod na klawiaturze numerycznej (klawisze funkcyjne) lub w ustawieniach programowania jako CV3 i CV4 na dowolnej lokomotywie. Wartości nie zostaną zapisane na pojeździe — służą wyłącznie do sparowania pilota z Twoim kontem w BigFred."
     },
     "withrottle": {
-      "instructions": "LongFred bez konta: wybierz „Paruj” w menu Serwer i wpisz kod.\n\nInne piloty: Wybierz lokomotywę „Pair with BigFred” (adres 3) z listy lokomotyw i naciśnij klawisze funkcyjne F0–F9 dla każdej cyfry (np. 1 2 2 1 4 5) aby wpisać kod parujący na tymczasowej lokomotywie, lub\n• Ustaw nazwę swojego urządzenia na sześciocyfrowy kod bez spacji."
+      "instructions": "LongFred bez konta: wybierz „Sparuj” w menu Serwer i wpisz kod.\n\nInne piloty: Wybierz lokomotywę „Pair with BigFred” (adres 3) z listy lokomotyw i naciśnij klawisze funkcyjne F0–F9 dla każdej cyfry (np. 1 2 2 1 4 5) aby wpisać kod parujący na tymczasowej lokomotywie, lub\n• Ustaw nazwę swojego urządzenia na sześciocyfrowy kod bez spacji."
     }
   },
   "admin": {

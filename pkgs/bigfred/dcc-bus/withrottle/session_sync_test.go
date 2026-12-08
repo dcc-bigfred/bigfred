@@ -146,6 +146,8 @@ func TestUnpairedHandsetGetsThePairingRoster(t *testing.T) {
 	_, r := f.connect()
 	f.register(9, 1000)
 	drainUntilLine(t, r, isPaired)
+	key := ClientKeyForDevice(syncDevice)
+	f.srv.registry.setLastSpeed(key, '0', 3, 40)
 
 	if err := f.store.Unpair(context.Background(), 1, 1, ClientKeyForDevice(syncDevice)); err != nil {
 		t.Fatal(err)
@@ -154,4 +156,10 @@ func TestUnpairedHandsetGetsThePairingRoster(t *testing.T) {
 	drainUntilLine(t, r, func(line string) bool {
 		return strings.HasPrefix(line, "RL") && strings.Contains(line, "Pair with BigFred")
 	})
+
+	f.register(9, 2000)
+	drainUntilLine(t, r, isPaired)
+	if speed, ok := f.srv.registry.lastSpeed(key, '0', 3); ok {
+		t.Fatalf("speed %d survived the new pairing", speed)
+	}
 }

@@ -1,6 +1,7 @@
 package withrottle
 
 import (
+	"fmt"
 	"net"
 	"time"
 
@@ -72,6 +73,16 @@ func (s *Server) OnActivity(client drive.ClientID) {
 		s.registry.MarkSynced(key)
 	}
 	s.noteClientActivity(ctx, key)
+	s.answerHeartbeat(key)
+}
+
+// answerHeartbeat lets a handset that hears nothing else (a train at steady speed)
+// know that the server is alive. A LongFred reconnects after two silent periods.
+func (s *Server) answerHeartbeat(key string) {
+	period := time.Duration(s.cfg.HeartbeatSecs * float64(time.Second))
+	if s.registry.wire.HeartbeatReplyDue(key, time.Now(), period/2) {
+		_ = s.writeLine(key, fmt.Sprintf("*%g", s.cfg.HeartbeatSecs))
+	}
 }
 
 func (s *Server) OnQuit(client drive.ClientID) {

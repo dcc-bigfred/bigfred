@@ -232,3 +232,23 @@ func TestScopeChangedDetectsRosterDelta(t *testing.T) {
 		t.Fatal("addr set change must be detected")
 	}
 }
+
+func TestHeartbeatIsAnswered(t *testing.T) {
+	srv := startWT(t, Config{LayoutID: 1, CommandStationID: 1, HeartbeatSecs: 0.4})
+	conn, r := dialWT(t, srv)
+	wtWrite(t, conn, "HUquiet")
+	wtWrite(t, conn, "Nquiet")
+	drainQuiet(t, conn, r, 250*time.Millisecond)
+
+	wtWrite(t, conn, "*")
+	if line := wtRead(t, r); line != "*0.4" {
+		t.Fatalf("answer to the heartbeat: %q", line)
+	}
+	// Not one line for every line.
+	for range 5 {
+		wtWrite(t, conn, "*")
+	}
+	if n := drainQuiet(t, conn, r, 100*time.Millisecond); n != 0 {
+		t.Fatalf("%d more lines", n)
+	}
+}

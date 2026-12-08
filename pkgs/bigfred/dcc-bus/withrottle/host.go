@@ -1,6 +1,7 @@
 package withrottle
 
 import (
+	"net"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -39,14 +40,23 @@ func (s *Server) OnConnect(client drive.ClientID, deviceID string) {
 		}
 		s.registry.ResetForNewConn(key)
 	}
-	c := s.registry.TouchByDeviceId(deviceID, nil, now)
+	var remote net.Addr
+	if p := s.protoServer(); p != nil {
+		remote = p.RemoteAddr(client)
+	}
+	c := s.registry.TouchByDeviceId(deviceID, remote, now)
 	ctx := s.ctx()
 	if s.registry.NeedsSync(c.Key, sessionSyncStale) {
-		s.syncPaired(ctx, c)
+		// Nothing to tell the handset: the burst that follows carries the roster.
+		s.loadSession(ctx, c.Key)
 		s.registry.MarkSynced(c.Key)
 	}
 	if s.cfg.Store != nil && s.registry.IsPaired(c.Key) {
 		_ = s.cfg.Store.TouchSeen(ctx, s.cfg.LayoutID, s.cfg.CommandStationID, c.Key, contract.NowMS(), contract.RemoteStickySessionIdle)
+		s.describeSession(ctx, c.Key)
+	}
+	if s.coordinator != nil {
+		_ = s.coordinator.PublishSnapshot(ctx)
 	}
 }
 
@@ -58,10 +68,8 @@ func (s *Server) OnActivity(client drive.ClientID) {
 		s.registry.MarkSeenDirty(key, contract.NowMS())
 	}
 	if s.registry.NeedsSync(key, sessionSyncStale) {
-		if c, ok := s.registry.Get(key); ok {
-			s.syncPaired(ctx, c)
-			s.registry.MarkSynced(key)
-		}
+		s.syncPairedByKey(ctx, key)
+		s.registry.MarkSynced(key)
 	}
 	s.noteClientActivity(ctx, key)
 }
@@ -94,13 +102,13 @@ func (s *Server) OnN(client drive.ClientID, name string) bool {
 	}
 	s.registry.setDeviceName(key, name)
 	if s.registry.IsPaired(key) {
+		s.describeSession(s.ctx(), key)
 		return false
 	}
 	consumed, active := s.pairing.HandleN(s.ctx(), c, name)
 	if consumed && active != nil {
 		fields := pairingLogFields(active)
 		fields["client"] = key
-		fields["pairingCode"] = active.PairingCode
 		s.log.WithFields(fields).Info("withrottle handset paired via device name")
 	}
 	return consumed
@@ -269,7 +277,6 @@ func (s *Server) handleUnpairedAction(client *Client, throttleID byte, locoKey s
 					if consumed, active := s.pairing.HandleFn(s.ctx(), client, fn); consumed && active != nil {
 						fields := pairingLogFields(active)
 						fields["client"] = client.Key
-						fields["pairingCode"] = active.PairingCode
 						s.log.WithFields(fields).Info("withrottle handset paired via function keys")
 					}
 				}

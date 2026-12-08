@@ -92,7 +92,7 @@ func TestNBeforeHUPairedGetsPairedRoster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _, err := store.PairViaWithrottleCode(ctx, 1, 1, req.PairingCode, ClientKeyForDevice("ed-n-first"), contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaWithrottleCode(ctx, 1, 1, req.PairingCode, ClientKeyForDevice("ed-n-first"), contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 	srv := startWT(t, Config{

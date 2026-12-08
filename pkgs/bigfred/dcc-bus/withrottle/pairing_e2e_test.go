@@ -129,7 +129,7 @@ func TestQuitUnpairsButTcpDropKeepsPairing(t *testing.T) {
 		conn, r := dialWT(t, srv)
 		handshakeHU(t, conn, r, "quit-dev")
 		key := ClientKeyForDevice("quit-dev")
-		if _, ok, _, err := store.PairViaWithrottleCode(ctx, 1, 1, req.PairingCode, key, contract.NowMS()); err != nil || !ok {
+		if _, ok, err := store.PairViaWithrottleCode(ctx, 1, 1, req.PairingCode, key, contract.NowMS()); err != nil || !ok {
 			t.Fatalf("pair: ok=%v err=%v", ok, err)
 		}
 		srv.registry.SetPaired(key, &contract.RemoteSessionWire{ClientKey: key, UserID: 9, AllowAllVehicles: true})
@@ -162,7 +162,7 @@ func TestQuitUnpairsButTcpDropKeepsPairing(t *testing.T) {
 	conn, r := dialWT(t, srv)
 	handshakeHU(t, conn, r, "drop-dev")
 	key := ClientKeyForDevice("drop-dev")
-	if _, ok, _, err := store.PairViaWithrottleCode(ctx, 1, 1, req2.PairingCode, key, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaWithrottleCode(ctx, 1, 1, req2.PairingCode, key, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 	srv.registry.SetPaired(key, &contract.RemoteSessionWire{ClientKey: key, UserID: 9, AllowAllVehicles: true})

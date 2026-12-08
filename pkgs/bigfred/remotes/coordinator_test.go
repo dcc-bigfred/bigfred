@@ -336,7 +336,7 @@ func TestSweepUnpairsIdleZ21WithoutStickiness(t *testing.T) {
 	past := time.Now().UTC().Add(-2 * time.Minute)
 	udpAddr, _ := net.ResolveUDPAddr("udp", "10.0.0.8:40001")
 	client := reg.Touch(contract.RemoteProtocolZ21, udpAddr, past, false)
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, client.Key, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, client.Key, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 	reg.SetSession(client.Key, &contract.RemoteSessionWire{UserID: 9, ClientKey: client.Key})
@@ -415,7 +415,7 @@ func TestSweepDropsWithrottlePresenceWithoutUnpair(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientKey := "withrottle:4242"
-	if _, ok, _, err := store.PairViaWithrottleCode(ctx, 1, 2, req.PairingCode, clientKey, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaWithrottleCode(ctx, 1, 2, req.PairingCode, clientKey, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 
@@ -531,7 +531,7 @@ func TestDropPresenceKeepsRedisPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientKey := "withrottle:4242"
-	if _, ok, _, err := store.PairViaWithrottleCode(ctx, 1, 2, req.PairingCode, clientKey, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaWithrottleCode(ctx, 1, 2, req.PairingCode, clientKey, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 

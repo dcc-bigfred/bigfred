@@ -124,13 +124,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.pairing = NewPairingHandler(cfg.Store, cfg.LayoutID, cfg.CommandStationID, s.registry, func(ctx context.Context) {
 		if s.coordinator != nil {
-			s.coordinator.PublishSnapshotThrottled(ctx)
-		}
-	}, func(ctx context.Context, evictedClientKey string) {
-		if s.coordinator != nil {
-			s.coordinator.Evict(ctx, evictedClientKey)
-		} else {
-			s.registry.Remove(evictedClientKey)
+			_ = s.coordinator.PublishSnapshot(ctx)
 		}
 	})
 	if cfg.Drive != nil {
@@ -477,8 +471,6 @@ func (s *Server) handleUnpairedPairingFn(ctx context.Context, client *Client, lo
 	s.clearVirtualLoco(client.Key)
 	fields := pairingLogFields(active)
 	fields["client"] = client.Key
-	fields["pairingCV3"] = active.PairingCV3
-	fields["pairingCV4"] = active.PairingCV4
 	s.log.WithFields(fields).Info("z21 handset paired via function keys")
 	return true
 }

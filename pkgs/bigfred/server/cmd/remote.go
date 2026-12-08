@@ -3,72 +3,67 @@ package cmd
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/contract"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/remotepairing"
-	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/remotes/inbound"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/domain"
 	svcerrors "github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/errors"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/repo"
 )
 
-// Remote manages inbound handset pairing across protocols on one command station.
-type Remote struct {
-	z21        *Z21Remote
-	withrottle *WithrottleRemote
-	pairing    *remotepairing.Store
-	users      *repo.Users
+// RemoteConfig wires the handset service.
+type RemoteConfig struct {
+	Pairing  *remotepairing.Store
+	Stations *repo.CommandStations
+	LayoutCS *repo.LayoutCommandStations
+	Roster   *LayoutRoster
+	Snapshot *LayoutRosterSnapshot
+	Layouts  *Layout
+	Auth     *Auth
+	// TokenSecret signs the report tokens of handsets.
+	TokenSecret []byte
 }
 
-// NewRemote returns a Remote service backed by protocol-specific delegates.
-func NewRemote(
-	z21 *Z21Remote,
-	withrottle *WithrottleRemote,
-	pairing *remotepairing.Store,
-	users *repo.Users,
-) *Remote {
-	return &Remote{z21: z21, withrottle: withrottle, pairing: pairing, users: users}
+// Remote manages the handsets of every protocol: pairing from the web UI (this
+// file), the handset API (remote_api.go) and what is shown (remote_view.go).
+type Remote struct {
+	cfg     RemoteConfig
+	changed func(layoutID, csID uint)
 }
+
+// NewRemote returns the handset service.
+func NewRemote(cfg RemoteConfig) *Remote {
+	return &Remote{cfg: cfg, changed: func(uint, uint) {}}
+}
+
+// SetChangeNotifier registers who is told when this service changes a handset.
+// Call it before serving requests.
+func (s *Remote) SetChangeNotifier(fn func(layoutID, csID uint)) { s.changed = fn }
 
 // RemoteProtocolInfo describes one available inbound protocol on a CS.
 type RemoteProtocolInfo struct {
-	Protocol string
-	Enabled  bool
+	Protocol string `json:"protocol"`
+	Enabled  bool   `json:"enabled"`
 }
 
-// RemoteStatus is the domain view of handset pairing state for the current user.
+// RemoteStatus is what the current user sees for one command station.
 type RemoteStatus struct {
-	Protocol           string
-	Paired             bool
-	ClientKey          string
-	PairedAt           int64
-	LastSeenAt         int64
-	AllowAllVehicles   bool
-	AllowedVehicles    []RemoteVehicleRef
-	PendingReq         bool
-	PairingCV3         int
-	PairingCV4         int
-	PairingCode        string
-	DisplayLabel       string
-	ExpiresAt          int64
-	HandsetBrakeSecs   uint
 	AvailableProtocols []RemoteProtocolInfo
+	MyHandsets
 }
 
-// RemoteVehicleRef is one vehicle in the paired scope.
-type RemoteVehicleRef struct {
-	VehicleID string
-	Addr      uint16
+// MyHandsets is the part of RemoteStatus that changes while the page is open.
+type MyHandsets struct {
+	Pending  *contract.RemotePendingWire
+	Handsets []Handset
 }
 
 // RemoteStartPairingInput carries vehicle scope for a new pairing code.
 type RemoteStartPairingInput struct {
-	UserLogin         string
-	VehicleIDs        []string
-	AllowAllVehicles  bool
-	HandsetBrakeSecs  uint
-	ExpectedClientKey string
+	UserLogin        string
+	VehicleIDs       []string
+	AllowAllVehicles bool
+	HandsetBrakeSecs uint
 }
 
 // RemoteUpdateSessionInput updates scope on an active session.
@@ -78,278 +73,203 @@ type RemoteUpdateSessionInput struct {
 	ClientKey        string
 }
 
-// GetStatus returns pairing state for the current user.
+// GetStatus returns the protocols of the station and the user's handsets.
 func (s *Remote) GetStatus(ctx context.Context, layoutID, csID, userID uint) (RemoteStatus, error) {
-	if s == nil || (s.z21 == nil && s.withrottle == nil) {
-		return RemoteStatus{}, errors.New("remote service not configured")
-	}
-	var z21Status Z21RemoteStatus
-	var wtStatus WithrottleRemoteStatus
-	var z21Err, wtErr error
-	if s.z21 != nil {
-		z21Status, z21Err = s.z21.GetStatus(ctx, layoutID, csID, userID)
-	}
-	if s.withrottle != nil {
-		wtStatus, wtErr = s.withrottle.GetStatus(ctx, layoutID, csID, userID)
-	}
-	if z21Err != nil && wtErr != nil {
-		return RemoteStatus{}, z21Err
-	}
-	out := mergeRemoteStatus(z21Status, wtStatus)
-	return out, nil
-}
-
-// ListClients returns the live handset presence snapshot for one CS.
-func (s *Remote) ListClients(ctx context.Context, layoutID, csID uint) (contract.RemoteClientsSnapshotWire, error) {
-	if s == nil || s.pairing == nil {
-		return contract.RemoteClientsSnapshotWire{}, errors.New("remote service not configured")
-	}
 	cs, err := s.findCommandStation(ctx, layoutID, csID)
 	if err != nil {
-		return contract.RemoteClientsSnapshotWire{}, err
+		return RemoteStatus{}, err
 	}
-	if !cs.Z21ServerEnabled && !cs.WithrottleServerEnabled {
-		return contract.RemoteClientsSnapshotWire{}, svcerrors.ErrRemoteServerDisabled
-	}
-	snap, ok, err := s.pairing.GetClientsSnapshot(ctx, layoutID, csID)
+	all, err := s.ListStationHandsets(ctx, layoutID, csID)
 	if err != nil {
-		return contract.RemoteClientsSnapshotWire{}, err
+		return RemoteStatus{}, err
 	}
-	if !ok {
-		snap = contract.RemoteClientsSnapshotWire{
-			LayoutID:         layoutID,
-			CommandStationID: csID,
-			IPStickiness:     cs.Z21IPStickiness,
-			Clients:          nil,
-		}
+	mine, err := s.MyHandsets(ctx, layoutID, csID, userID, all)
+	if err != nil {
+		return RemoteStatus{}, err
 	}
-	if s.users != nil {
-		ids := make([]uint, 0, len(snap.Clients))
-		seen := make(map[uint]struct{}, len(snap.Clients))
-		for _, cl := range snap.Clients {
-			if cl.UserID == 0 {
-				continue
-			}
-			if _, ok := seen[cl.UserID]; ok {
-				continue
-			}
-			seen[cl.UserID] = struct{}{}
-			ids = append(ids, cl.UserID)
-		}
-		byID, err := s.users.FindByIDs(ctx, ids)
-		if err == nil {
-			for i := range snap.Clients {
-				if u, ok := byID[snap.Clients[i].UserID]; ok {
-					snap.Clients[i].UserLogin = u.Login
-				}
-			}
-		}
-	}
-	return snap, nil
+	return RemoteStatus{
+		AvailableProtocols: []RemoteProtocolInfo{
+			{Protocol: contract.RemoteProtocolZ21, Enabled: cs.Z21ServerEnabled},
+			{Protocol: contract.RemoteProtocolWithrottle, Enabled: cs.WithrottleServerEnabled},
+		},
+		MyHandsets: mine,
+	}, nil
 }
 
 // StartPairing creates a pending pairing code for the given protocol.
 func (s *Remote) StartPairing(ctx context.Context, layoutID, csID, userID uint, protocol string, in RemoteStartPairingInput) (contract.RemotePendingWire, error) {
+	none := contract.RemotePendingWire{}
+	cs, err := s.findCommandStation(ctx, layoutID, csID)
+	if err != nil {
+		return none, err
+	}
+	if err := protocolEnabled(cs, protocol); err != nil {
+		return none, err
+	}
+	brakeSecs := in.HandsetBrakeSecs
+	if brakeSecs == 0 {
+		brakeSecs = contract.Z21HandsetBrakeSecsDefault
+	} else if !contract.ValidHandsetBrakeSecs(brakeSecs) {
+		return none, svcerrors.ErrZ21HandsetBrakeSecsInvalid
+	}
+	vehicleIDs, addrs, err := s.resolveScope(ctx, layoutID, userID, in.VehicleIDs, in.AllowAllVehicles)
+	if err != nil {
+		return none, err
+	}
+
+	var pending contract.RemotePendingWire
+	if protocol == contract.RemoteProtocolZ21 {
+		pending, err = s.cfg.Pairing.CreateZ21PairingRequest(ctx, remotepairing.CreateZ21PairingInput{
+			LayoutID:         layoutID,
+			CommandStationID: csID,
+			UserID:           userID,
+			UserLogin:        in.UserLogin,
+			VehicleIDs:       vehicleIDs,
+			AllowedAddrs:     addrs,
+			AllowAllVehicles: in.AllowAllVehicles,
+			HandsetBrakeSecs: brakeSecs,
+		})
+	} else {
+		pending, err = s.cfg.Pairing.CreateWithrottlePairingRequest(ctx, remotepairing.CreateWithrottlePairingInput{
+			LayoutID:         layoutID,
+			CommandStationID: csID,
+			UserID:           userID,
+			UserLogin:        in.UserLogin,
+			VehicleIDs:       vehicleIDs,
+			AllowedAddrs:     addrs,
+			AllowAllVehicles: in.AllowAllVehicles,
+			HandsetBrakeSecs: brakeSecs,
+		})
+	}
+	if err != nil {
+		return none, err
+	}
+	s.changed(layoutID, csID)
+	return pending, nil
+}
+
+func protocolEnabled(cs domain.CommandStation, protocol string) error {
 	switch protocol {
 	case contract.RemoteProtocolZ21:
-		if s == nil || s.z21 == nil {
-			return contract.RemotePendingWire{}, errors.New("remote service not configured")
+		if !cs.Z21ServerEnabled {
+			return svcerrors.ErrZ21ServerDisabled
 		}
-		req, err := s.z21.StartPairing(ctx, layoutID, csID, userID, Z21RemoteStartPairingInput{
-			UserLogin:        in.UserLogin,
-			VehicleIDs:       in.VehicleIDs,
-			AllowAllVehicles: in.AllowAllVehicles,
-			HandsetBrakeSecs: in.HandsetBrakeSecs,
-		})
-		if err != nil {
-			return contract.RemotePendingWire{}, err
-		}
-		return req, nil
 	case contract.RemoteProtocolWithrottle:
-		if s == nil || s.withrottle == nil {
-			return contract.RemotePendingWire{}, errors.New("remote service not configured")
+		if !cs.WithrottleServerEnabled {
+			return svcerrors.ErrWithrottleServerDisabled
 		}
-		req, err := s.withrottle.StartPairing(ctx, layoutID, csID, userID, WithrottleRemoteStartPairingInput{
-			UserLogin:         in.UserLogin,
-			VehicleIDs:        in.VehicleIDs,
-			AllowAllVehicles:  in.AllowAllVehicles,
-			HandsetBrakeSecs:  in.HandsetBrakeSecs,
-			ExpectedClientKey: in.ExpectedClientKey,
-		})
-		if err != nil {
-			return contract.RemotePendingWire{}, err
-		}
-		return req, nil
 	default:
-		return contract.RemotePendingWire{}, svcerrors.ErrRemoteProtocolUnknown
+		return svcerrors.ErrRemoteProtocolUnknown
 	}
+	return nil
 }
 
 // CancelPairing deletes the current user's pending pairing code.
 func (s *Remote) CancelPairing(ctx context.Context, layoutID, csID, userID uint) error {
-	if s == nil || s.pairing == nil {
-		return errors.New("remote service not configured")
-	}
 	if _, err := s.findCommandStation(ctx, layoutID, csID); err != nil {
 		return err
 	}
-	return s.pairing.CancelPendingPairing(ctx, layoutID, csID, userID)
+	if err := s.cfg.Pairing.CancelPendingPairing(ctx, layoutID, csID, userID); err != nil {
+		return err
+	}
+	s.changed(layoutID, csID)
+	return nil
 }
 
-// UpdateSession changes vehicle scope without re-pairing.
+// UpdateSession changes the vehicle scope of one of the user's handsets.
 func (s *Remote) UpdateSession(ctx context.Context, layoutID, csID, userID uint, in RemoteUpdateSessionInput) error {
-	protocol, err := s.resolveSessionProtocol(ctx, layoutID, csID, userID, in.ClientKey)
+	active, err := s.ownSession(ctx, layoutID, csID, userID, in.ClientKey)
 	if err != nil {
 		return err
 	}
-	switch protocol {
-	case contract.RemoteProtocolZ21:
-		if s.z21 == nil {
-			return errors.New("remote service not configured")
-		}
-		return s.z21.UpdateSession(ctx, layoutID, csID, userID, Z21RemoteUpdateSessionInput{
-			VehicleIDs:       in.VehicleIDs,
-			AllowAllVehicles: in.AllowAllVehicles,
-			ClientKey:        in.ClientKey,
-		})
-	case contract.RemoteProtocolWithrottle:
-		if s.withrottle == nil {
-			return errors.New("remote service not configured")
-		}
-		return s.withrottle.UpdateSession(ctx, layoutID, csID, userID, WithrottleRemoteUpdateSessionInput{
-			VehicleIDs:       in.VehicleIDs,
-			AllowAllVehicles: in.AllowAllVehicles,
-			ClientKey:        in.ClientKey,
-		})
-	default:
-		return svcerrors.ErrRemoteProtocolUnknown
+	allowAll := active.AllowAllVehicles
+	if in.AllowAllVehicles != nil {
+		allowAll = *in.AllowAllVehicles
 	}
+	vehicleIDs, addrs, err := s.resolveScope(ctx, layoutID, userID, in.VehicleIDs, allowAll)
+	if err != nil {
+		return err
+	}
+	_, ok, err := s.cfg.Pairing.UpdateSessionScope(ctx, layoutID, csID, active.ClientKey, vehicleIDs, addrs, allowAll)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return svcerrors.ErrRemoteSessionNotFound
+	}
+	s.announce(ctx, layoutID, csID, active.ClientKey, contract.RemoteSessionSyncScope)
+	return nil
 }
 
-// Unpair removes the user's active handset session.
+// Unpair ends the session of one of the user's handsets.
 func (s *Remote) Unpair(ctx context.Context, layoutID, csID, userID uint, clientKey string) error {
-	protocol, err := s.resolveSessionProtocol(ctx, layoutID, csID, userID, clientKey)
+	active, err := s.ownSession(ctx, layoutID, csID, userID, clientKey)
 	if err != nil {
-		if clientKey == "" && errors.Is(err, svcerrors.ErrRemoteSessionNotFound) {
-			return nil
-		}
 		return err
 	}
-	switch protocol {
-	case contract.RemoteProtocolZ21:
-		if s.z21 == nil {
-			return errors.New("remote service not configured")
-		}
-		return s.z21.Unpair(ctx, layoutID, csID, userID, clientKey)
-	case contract.RemoteProtocolWithrottle:
-		if s.withrottle == nil {
-			return errors.New("remote service not configured")
-		}
-		return s.withrottle.Unpair(ctx, layoutID, csID, userID, clientKey)
-	default:
-		return svcerrors.ErrRemoteProtocolUnknown
-	}
+	return s.unpair(ctx, layoutID, csID, active.ClientKey)
 }
 
-// HandsetSessionByDevice looks up the WiThrottle pairing session for a
-// numeric handset device id. ok is false when the Redis key is missing
-// (expired or never paired). ttl is the remaining idle window.
-func (s *Remote) HandsetSessionByDevice(ctx context.Context, layoutID, csID uint, deviceID string) (contract.RemoteSessionWire, time.Duration, bool, error) {
-	if s == nil || s.pairing == nil {
-		return contract.RemoteSessionWire{}, 0, false, errors.New("remote service not configured")
+// UnpairAny ends the session of any user's handset and returns it, for the audit
+// log. The caller checks that the actor is an admin.
+func (s *Remote) UnpairAny(ctx context.Context, layoutID, csID uint, clientKey string) (contract.RemoteSessionWire, error) {
+	active, err := s.session(ctx, layoutID, csID, clientKey)
+	if err != nil {
+		return contract.RemoteSessionWire{}, err
 	}
-	clientKey := inbound.ClientKey(contract.RemoteProtocolWithrottle, deviceID)
-	return s.pairing.GetActiveByClientKeyTTL(ctx, layoutID, csID, clientKey)
+	return active, s.unpair(ctx, layoutID, csID, clientKey)
+}
+
+func (s *Remote) unpair(ctx context.Context, layoutID, csID uint, clientKey string) error {
+	if err := s.cfg.Pairing.Unpair(ctx, layoutID, csID, clientKey); err != nil {
+		return err
+	}
+	s.announce(ctx, layoutID, csID, clientKey, contract.RemoteSessionSyncUnpair)
+	return nil
+}
+
+// announce passes a session change on to dcc-bus and to the open web pages.
+// dcc-bus re-reads sessions now and then, so a lost message only delays it.
+func (s *Remote) announce(ctx context.Context, layoutID, csID uint, clientKey, action string) {
+	_ = s.cfg.Pairing.PublishSessionSync(ctx, layoutID, csID, clientKey, action)
+	s.changed(layoutID, csID)
+}
+
+func (s *Remote) session(ctx context.Context, layoutID, csID uint, clientKey string) (contract.RemoteSessionWire, error) {
+	if _, err := s.findCommandStation(ctx, layoutID, csID); err != nil {
+		return contract.RemoteSessionWire{}, err
+	}
+	active, ok, err := s.cfg.Pairing.GetActiveByClientKey(ctx, layoutID, csID, clientKey)
+	if err != nil {
+		return contract.RemoteSessionWire{}, err
+	}
+	if !ok {
+		return contract.RemoteSessionWire{}, svcerrors.ErrRemoteSessionNotFound
+	}
+	return active, nil
+}
+
+func (s *Remote) ownSession(ctx context.Context, layoutID, csID, userID uint, clientKey string) (contract.RemoteSessionWire, error) {
+	active, err := s.session(ctx, layoutID, csID, clientKey)
+	if err != nil {
+		return contract.RemoteSessionWire{}, err
+	}
+	if active.UserID != userID {
+		return contract.RemoteSessionWire{}, svcerrors.ErrRemoteSessionNotFound
+	}
+	return active, nil
 }
 
 func (s *Remote) findCommandStation(ctx context.Context, layoutID, csID uint) (domain.CommandStation, error) {
-	if s.z21 != nil {
-		return s.z21.findCommandStation(ctx, layoutID, csID)
-	}
-	if s.withrottle != nil {
-		return s.withrottle.findCommandStation(ctx, layoutID, csID)
-	}
-	return domain.CommandStation{}, errors.New("remote service not configured")
-}
-
-func (s *Remote) resolveSessionProtocol(ctx context.Context, layoutID, csID, userID uint, clientKey string) (string, error) {
-	if s == nil || s.pairing == nil {
-		return "", errors.New("remote service not configured")
-	}
-	if clientKey != "" {
-		active, ok, err := s.pairing.GetActiveByClientKey(ctx, layoutID, csID, clientKey)
-		if err != nil {
-			return "", err
+	if _, err := s.cfg.LayoutCS.Find(ctx, layoutID, csID); err != nil {
+		if errors.Is(err, repo.ErrLayoutCommandStationNotFound) {
+			return domain.CommandStation{}, svcerrors.ErrZ21CommandStationNotOnLayout
 		}
-		if !ok {
-			return "", svcerrors.ErrRemoteSessionNotFound
-		}
-		return active.Protocol, nil
+		return domain.CommandStation{}, err
 	}
-	sessions, err := s.pairing.ListActiveByUser(ctx, layoutID, csID, userID)
-	if err != nil {
-		return "", err
+	cs, err := s.cfg.Stations.FindByID(ctx, csID)
+	if errors.Is(err, repo.ErrCommandStationNotFound) {
+		return domain.CommandStation{}, svcerrors.ErrCommandStationNotFound
 	}
-	if len(sessions) == 0 {
-		return "", svcerrors.ErrRemoteSessionNotFound
-	}
-	return sessions[0].Protocol, nil
-}
-
-func mergeRemoteStatus(z21 Z21RemoteStatus, wt WithrottleRemoteStatus) RemoteStatus {
-	out := RemoteStatus{
-		AvailableProtocols: []RemoteProtocolInfo{
-			{Protocol: contract.RemoteProtocolZ21, Enabled: z21.Z21ServerEnabled},
-			{Protocol: contract.RemoteProtocolWithrottle, Enabled: wt.WithrottleServerEnabled},
-		},
-	}
-	if wt.Paired {
-		out.Protocol = contract.RemoteProtocolWithrottle
-		out.Paired = true
-		out.ClientKey = wt.ClientKey
-		out.PairedAt = wt.PairedAt
-		out.LastSeenAt = wt.LastSeenAt
-		out.AllowAllVehicles = wt.AllowAllVehicles
-		out.HandsetBrakeSecs = wt.HandsetBrakeSecs
-		out.AllowedVehicles = append([]RemoteVehicleRef(nil), wt.AllowedVehicles...)
-	} else if z21.Paired {
-		out.Protocol = contract.RemoteProtocolZ21
-		out.Paired = true
-		out.ClientKey = z21.ClientKey
-		out.PairedAt = z21.PairedAt
-		out.LastSeenAt = z21.LastSeenAt
-		out.AllowAllVehicles = z21.AllowAllVehicles
-		out.HandsetBrakeSecs = z21.HandsetBrakeSecs
-		for _, v := range z21.AllowedVehicles {
-			out.AllowedVehicles = append(out.AllowedVehicles, RemoteVehicleRef{
-				VehicleID: v.VehicleID,
-				Addr:      v.Addr,
-			})
-		}
-	}
-	if wt.PendingReq {
-		out.PendingReq = true
-		out.Protocol = contract.RemoteProtocolWithrottle
-		out.PairingCode = wt.PairingCode
-		out.DisplayLabel = wt.DisplayLabel
-		out.ExpiresAt = wt.ExpiresAt
-		out.HandsetBrakeSecs = wt.HandsetBrakeSecs
-	} else if z21.PendingReq {
-		out.PendingReq = true
-		out.Protocol = contract.RemoteProtocolZ21
-		out.PairingCV3 = z21.PairingCV3
-		out.PairingCV4 = z21.PairingCV4
-		out.DisplayLabel = z21.DisplayLabel
-		out.ExpiresAt = z21.ExpiresAt
-		out.HandsetBrakeSecs = z21.HandsetBrakeSecs
-	}
-	return out
-}
-
-// MapUserAlreadyPaired maps remotepairing store errors to service errors.
-func MapUserAlreadyPaired(err error) error {
-	if errors.Is(err, remotepairing.ErrUserAlreadyPaired) {
-		return svcerrors.ErrRemoteUserAlreadyPaired
-	}
-	return err
+	return cs, err
 }

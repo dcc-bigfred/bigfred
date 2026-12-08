@@ -54,7 +54,7 @@ func TestProgTrackCVWritePairsUnpairedClient(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	addr := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 9), Port: 40009}
 	client := reg.Touch(addr, time.Now().UTC(), false)
-	handler := NewPairingHandler(store, 1, 2, reg, nil, nil)
+	handler := NewPairingHandler(store, 1, 2, reg, nil)
 
 	writeCV3 := buildProgTrackCVWrite(cvWireCV3, byte(req.PairingCV3))
 	cvWire, value, ok := parseProgTrackCVWrite(writeCV3)

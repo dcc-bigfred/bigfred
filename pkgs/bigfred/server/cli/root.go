@@ -445,27 +445,22 @@ func run(ctx context.Context, log *logrus.Logger, f Flags) error {
 	layoutVehicleSvc.SetRedisRosterPublisher(redisSvc)
 	layoutVehicleSvc.SetFunctionLister(functionSvc)
 
-	var z21RemoteSvc *cmd.Z21Remote
-	var withrottleRemoteSvc *cmd.WithrottleRemote
 	var remoteSvc *cmd.Remote
+	var handsetFeed *service.HandsetFeed
 	if redisReady {
-		pairStore := remotepairing.NewStore(redisSvc.Client())
-		z21RemoteSvc = cmd.NewZ21Remote(
-			pairStore,
-			commandStations,
-			layoutCommandStations,
-			layoutVehicleSvc.LayoutRoster,
-			layoutVehicleSvc.LayoutRosterSnapshot,
-			users,
-		)
-		withrottleRemoteSvc = cmd.NewWithrottleRemote(
-			pairStore,
-			commandStations,
-			layoutCommandStations,
-			layoutVehicleSvc.LayoutRoster,
-			layoutVehicleSvc.LayoutRosterSnapshot,
-		)
-		remoteSvc = cmd.NewRemote(z21RemoteSvc, withrottleRemoteSvc, pairStore, users)
+		remoteSvc = cmd.NewRemote(cmd.RemoteConfig{
+			Pairing:     remotepairing.NewStore(redisSvc.Client()),
+			Stations:    commandStations,
+			LayoutCS:    layoutCommandStations,
+			Roster:      layoutVehicleSvc.LayoutRoster,
+			Snapshot:    layoutVehicleSvc.LayoutRosterSnapshot,
+			Layouts:     layoutSvc,
+			Auth:        authSvc,
+			TokenSecret: secret,
+		})
+		handsetFeed = service.NewHandsetFeed(remoteSvc, hub, log)
+		remoteSvc.SetChangeNotifier(handsetFeed.Notify)
+		go handsetFeed.Run(ctx)
 	}
 
 	go hub.Run(ctx)
@@ -625,6 +620,9 @@ func run(ctx context.Context, log *logrus.Logger, f Flags) error {
 
 		evtConsumer := service.NewDccBusEventConsumer(redisSvc, hub, log)
 		evtConsumer.SetMetrics(serverMetrics)
+		if handsetFeed != nil {
+			evtConsumer.SetHandsetsChanged(handsetFeed.Notify)
+		}
 		if err := evtConsumer.Start(ctx); err != nil {
 			log.WithError(err).Warn("dcc-bus event consumer start")
 		}

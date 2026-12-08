@@ -2,7 +2,7 @@ package remotepairing_test
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +56,7 @@ func TestCreateAndPairViaCV3CV4(t *testing.T) {
 
 	now := contract.NowMS()
 	clientKey := contract.RemoteProtocolZ21 + ":10.0.0.1:21105"
-	active, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, now)
+	active, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, now)
 	if err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
@@ -78,51 +78,10 @@ func TestCreateAndPairViaCV3CV4(t *testing.T) {
 	}
 }
 
-func TestWithrottlePairingCanRestrictExpectedClient(t *testing.T) {
-	store, _ := newTestStore(t)
-	ctx := context.Background()
-	req, err := store.CreateWithrottlePairingRequest(ctx, remotepairing.CreateWithrottlePairingInput{
-		LayoutID:          1,
-		CommandStationID:  2,
-		UserID:            9,
-		UserLogin:         "alice",
-		AllowAllVehicles:  true,
-		ExpectedClientKey: "withrottle:4242",
-	})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if _, ok, _, err := store.PairViaWithrottleCode(
-		ctx, 1, 2, req.PairingCode, "withrottle:other", contract.NowMS(),
-	); err != nil || ok {
-		t.Fatalf("wrong client: ok=%v err=%v", ok, err)
-	}
-	if _, ok, _, err := store.PairViaWithrottleCode(
-		ctx, 1, 2, req.PairingCode, "withrottle:4242", contract.NowMS(),
-	); err != nil || !ok {
-		t.Fatalf("expected client: ok=%v err=%v", ok, err)
-	}
-
-	active, ttl, ok, err := store.GetActiveByClientKeyTTL(ctx, 1, 2, "withrottle:4242")
-	if err != nil || !ok {
-		t.Fatalf("ttl lookup: ok=%v err=%v", ok, err)
-	}
-	if active.UserID != 9 {
-		t.Fatalf("user %d", active.UserID)
-	}
-	if ttl <= 0 {
-		t.Fatalf("expected remaining TTL, got %s", ttl)
-	}
-	_, ttl, ok, err = store.GetActiveByClientKeyTTL(ctx, 1, 2, "withrottle:missing")
-	if err != nil || ok || ttl != 0 {
-		t.Fatalf("missing: ok=%v ttl=%s err=%v", ok, ttl, err)
-	}
-}
-
 func TestPairRejectsInvalidCV(t *testing.T) {
 	store, _ := newTestStore(t)
 	ctx := context.Background()
-	_, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, 99, 145, "z21:1.2.3.4:1", contract.NowMS())
+	_, ok, err := store.PairViaCV3CV4(ctx, 1, 2, 99, 145, "z21:1.2.3.4:1", contract.NowMS())
 	if err == nil || ok {
 		t.Fatalf("expected invalid CV error, ok=%v err=%v", ok, err)
 	}
@@ -142,7 +101,7 @@ func TestTouchSeenAndUnpair(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientKey := "z21:192.168.1.10:40000"
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 
@@ -184,32 +143,152 @@ func TestCreateReplacesPriorPending(t *testing.T) {
 	if first.PairingCV3 == second.PairingCV3 && first.PairingCV4 == second.PairingCV4 {
 		t.Fatalf("expected new pair, got same: %+v", second)
 	}
-	_, ok, _, err := store.PairViaCV3CV4(ctx, 3, 4, first.PairingCV3, first.PairingCV4, "z21:1.1.1.1:1", contract.NowMS())
+	_, ok, err := store.PairViaCV3CV4(ctx, 3, 4, first.PairingCV3, first.PairingCV4, "z21:1.1.1.1:1", contract.NowMS())
 	if err != nil || ok {
 		t.Fatalf("stale req should not pair: ok=%v err=%v", ok, err)
 	}
 }
 
-func TestCreateRejectsWhenUserAlreadyPaired(t *testing.T) {
-	store, _ := newTestStore(t)
+// pairWithrottle pairs clientKey for user the way the web UI and a handset do.
+func pairWithrottle(t *testing.T, store *remotepairing.Store, userID uint, clientKey string) contract.RemoteSessionWire {
+	t.Helper()
 	ctx := context.Background()
-	in := remotepairing.CreateZ21PairingInput{
-		LayoutID:         1,
-		CommandStationID: 1,
-		UserID:           7,
-		AllowAllVehicles: true,
-	}
-	req, err := store.CreateZ21PairingRequest(ctx, in)
+	req, err := store.CreateWithrottlePairingRequest(ctx, remotepairing.CreateWithrottlePairingInput{
+		LayoutID: 1, CommandStationID: 2, UserID: userID, AllowAllVehicles: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientKey := "z21:10.0.0.2:21105"
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 1, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
-		t.Fatalf("pair: ok=%v err=%v", ok, err)
+	active, ok, err := store.PairViaWithrottleCode(ctx, 1, 2, req.PairingCode, clientKey, contract.NowMS())
+	if err != nil || !ok {
+		t.Fatalf("pair %s: ok=%v err=%v", clientKey, ok, err)
 	}
-	_, err = store.CreateZ21PairingRequest(ctx, in)
-	if !errors.Is(err, remotepairing.ErrUserAlreadyPaired) {
-		t.Fatalf("expected ErrUserAlreadyPaired, got %v", err)
+	return active
+}
+
+func clientKeys(sessions []contract.RemoteSessionWire) []string {
+	out := make([]string, 0, len(sessions))
+	for _, s := range sessions {
+		out = append(out, s.ClientKey)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestUserMayPairManyHandsets(t *testing.T) {
+	store, mr := newTestStore(t)
+	ctx := context.Background()
+	z21, err := store.CreateZ21PairingRequest(ctx, remotepairing.CreateZ21PairingInput{
+		LayoutID: 1, CommandStationID: 2, UserID: 7, AllowAllVehicles: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, z21.PairingCV3, z21.PairingCV4, "z21:10.0.0.2:21105", contract.NowMS()); err != nil || !ok {
+		t.Fatalf("pair z21: ok=%v err=%v", ok, err)
+	}
+	pairWithrottle(t, store, 7, "withrottle:a")
+	pairWithrottle(t, store, 7, "withrottle:b")
+	pairWithrottle(t, store, 8, "withrottle:other")
+
+	list := func() []string {
+		t.Helper()
+		sessions, err := store.ListActiveByUser(ctx, 1, 2, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return clientKeys(sessions)
+	}
+	if got, want := list(), []string{"withrottle:a", "withrottle:b", "z21:10.0.0.2:21105"}; !slices.Equal(got, want) {
+		t.Fatalf("handsets of user 7 = %v, want %v", got, want)
+	}
+
+	if err := store.Unpair(ctx, 1, 2, "withrottle:a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := list(), []string{"withrottle:b", "z21:10.0.0.2:21105"}; !slices.Equal(got, want) {
+		t.Fatalf("after unpairing a = %v, want %v", got, want)
+	}
+
+	mr.FastForward(contract.RemoteStickySessionIdle + time.Second)
+	if got := list(); len(got) != 0 {
+		t.Fatalf("expired sessions still listed: %v", got)
+	}
+}
+
+// A handset taken over by another user belongs to that user only.
+func TestHandsetBelongsToTheLastUserWhoPairedIt(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+	pairWithrottle(t, store, 7, "withrottle:a")
+	if err := store.CreateSession(ctx, 1, 2, contract.RemoteSessionWire{
+		Protocol: contract.RemoteProtocolWithrottle, UserID: 8, ClientKey: "withrottle:a", AllowAllVehicles: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := store.ListActiveByUser(ctx, 1, 2, 7)
+	if err != nil || len(old) != 0 {
+		t.Fatalf("previous owner still has %v (err=%v)", clientKeys(old), err)
+	}
+	now, err := store.ListActiveByUser(ctx, 1, 2, 8)
+	if err != nil || len(now) != 1 {
+		t.Fatalf("new owner has %v (err=%v)", clientKeys(now), err)
+	}
+}
+
+func TestDescribeSessionKeepsTheRest(t *testing.T) {
+	store, mr := newTestStore(t)
+	ctx := context.Background()
+	paired := pairWithrottle(t, store, 7, "withrottle:a")
+	key := contract.RemotePairingActiveKey(1, 2, "withrottle:a")
+	mr.SetTTL(key, time.Hour)
+
+	if err := store.DescribeSession(ctx, 1, 2, "withrottle:a", "Yard", "10.0.0.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DescribeSession(ctx, 1, 2, "withrottle:a", "", "10.0.0.6"); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.GetActiveByClientKey(ctx, 1, 2, "withrottle:a")
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if got.Name != "Yard" || got.IP != "10.0.0.6" {
+		t.Fatalf("name=%q ip=%q", got.Name, got.IP)
+	}
+	if got.PairedAt != paired.PairedAt || got.UserID != 7 || !got.AllowAllVehicles || got.PairingCode != paired.PairingCode {
+		t.Fatalf("describe changed the session: %+v", got)
+	}
+	if ttl := mr.TTL(key); ttl != time.Hour {
+		t.Fatalf("ttl = %s, want it kept", ttl)
+	}
+	if err := store.DescribeSession(ctx, 1, 2, "withrottle:gone", "x", ""); err != nil {
+		t.Fatalf("a missing session is not an error: %v", err)
+	}
+}
+
+func TestPingRemembersTheLastReply(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+	save := func(rtt time.Duration) contract.HandsetPingWire {
+		t.Helper()
+		if err := store.SavePing(ctx, "10.0.0.5", rtt, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		pings, err := store.Pings(ctx, []string{"10.0.0.5", "10.0.0.9"})
+		if err != nil || len(pings) != 1 {
+			t.Fatalf("pings=%v err=%v", pings, err)
+		}
+		return pings["10.0.0.5"]
+	}
+	if p := save(0); p.LastReplyAt != 0 {
+		t.Fatalf("never answered, but lastReplyAt=%d", p.LastReplyAt)
+	}
+	if p := save(4 * time.Millisecond); p.RTTMicros != 4000 || p.LastReplyAt == 0 {
+		t.Fatalf("answered: %+v", p)
+	}
+	if p := save(0); p.RTTMicros != 0 || p.LastReplyAt == 0 {
+		t.Fatalf("timeout after an answer: %+v", p)
 	}
 }
 
@@ -250,7 +329,7 @@ func TestUpdateSessionScopePreservesTTL(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientKey := "z21:10.0.0.21:21105"
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 	activeKey := contract.RemotePairingActiveKey(1, 2, clientKey)
@@ -284,7 +363,7 @@ func TestTouchSeenBatchUpdatesAndPreservesTTL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, ck, contract.NowMS()); err != nil || !ok {
+		if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, ck, contract.NowMS()); err != nil || !ok {
 			t.Fatalf("pair %s: ok=%v err=%v", ck, ok, err)
 		}
 	}
@@ -310,67 +389,12 @@ func TestTouchSeenBatchUpdatesAndPreservesTTL(t *testing.T) {
 	}
 }
 
-// TestPairViaCV3CV4ReportsEvicted verifies the re-pair path surfaces the
-// prior clientKey so the caller can clean up its in-process state.
-func TestPairViaCV3CV4ReportsEvicted(t *testing.T) {
-	store, mr := newTestStore(t)
-	ctx := context.Background()
-	req, err := store.CreateZ21PairingRequest(ctx, remotepairing.CreateZ21PairingInput{
-		LayoutID:         1,
-		CommandStationID: 2,
-		UserID:           31,
-		AllowAllVehicles: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := "z21:10.0.0.31:40001"
-	if _, ok, evicted, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, first, contract.NowMS()); err != nil || !ok || evicted != "" {
-		t.Fatalf("first pair: ok=%v evicted=%q err=%v", ok, evicted, err)
-	}
-
-	// Plant a second pending req for the already-paired user directly
-	// (CreateZ21PairingRequest refuses re-pair), then complete it from a
-	// new clientKey. The Lua script must evict the prior session and
-	// report the old clientKey.
-	second := "z21:10.0.0.31:40002"
-	reqID := "z21:211:222"
-	pending := contract.RemotePendingWire{
-		LayoutID:         1,
-		CommandStationID: 2,
-		Protocol:         contract.RemoteProtocolZ21,
-		UserID:           31,
-		ReqID:            reqID,
-		DisplayLabel:     "211-222",
-		AllowAllVehicles: true,
-		CreatedAt:        contract.NowMS(),
-	}
-	payload, _ := contract.MarshalRemotePending(pending)
-	mr.Set(contract.RemotePairingReqKey(1, 2, reqID), string(payload))
-	mr.Set(contract.RemotePairingReqByUserKey(1, 2, 31), contract.RemotePairingReqKey(1, 2, reqID))
-
-	_, ok, evicted, err := store.CompletePairing(ctx, 1, 2, reqID, second, contract.NowMS(), "211:222")
-	if err != nil || !ok {
-		t.Fatalf("complete: ok=%v err=%v", ok, err)
-	}
-	if evicted != first {
-		t.Fatalf("expected evicted=%q, got %q", first, evicted)
-	}
-	if _, ok, err := store.GetActiveByClientKey(ctx, 1, 2, first); err != nil || ok {
-		t.Fatalf("prior session should be evicted: ok=%v err=%v", ok, err)
-	}
-	if _, ok, err := store.GetActiveByClientKey(ctx, 1, 2, second); err != nil || !ok {
-		t.Fatalf("new session should be active: ok=%v err=%v", ok, err)
-	}
-}
-
 func TestGetActiveAcceptsLuaEmptyObjectVehicleIds(t *testing.T) {
 	store, mr := newTestStore(t)
 	ctx := context.Background()
 	clientKey := "z21:10.0.0.9:21105"
 	raw := `{"protocol":"z21","userId":9,"vehicleIds":{},"allowedAddrs":{},"allowAllVehicles":true,"pairedAt":1,"lastSeenAt":2,"clientKey":"z21:10.0.0.9:21105"}`
 	mr.Set(contract.RemotePairingActiveKey(1, 2, clientKey), raw)
-	mr.Set(contract.RemotePairingByUserKey(1, 2, 9), clientKey)
 
 	active, ok, err := store.GetActiveByClientKey(ctx, 1, 2, clientKey)
 	if err != nil || !ok {
@@ -405,7 +429,7 @@ func TestTouchSeenAllowAllDoesNotWriteObjectVehicleIds(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientKey := "z21:192.168.1.10:40000"
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 
@@ -441,7 +465,7 @@ func TestUpdateSessionScopeEmptySlicesDoNotWriteObjectVehicleIds(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientKey := "z21:10.0.0.21:21105"
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, clientKey, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 	if _, ok, err := store.UpdateSessionScope(ctx, 1, 2, clientKey, nil, nil, true); err != nil || !ok {

@@ -3,34 +3,37 @@ package protocol
 import (
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/contract"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/remotepairing"
+	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/cmd"
 )
-
-// RemoteProtocolInfo describes one inbound protocol on a command station.
-type RemoteProtocolInfo struct {
-	Protocol string `json:"protocol"`
-	Enabled  bool   `json:"enabled"`
-}
 
 // RemoteStatus is returned by GET …/remotes/status.
 type RemoteStatus struct {
-	Protocol           string                `json:"protocol,omitempty"`
-	Paired             bool                  `json:"paired"`
-	ClientKey          string                `json:"clientKey,omitempty"`
-	PairedAt           *int64                `json:"pairedAt,omitempty"`
-	LastSeenAt         *int64                `json:"lastSeenAt,omitempty"`
-	AllowAllVehicles   bool                  `json:"allowAllVehicles"`
-	AllowedVehicles    []RemoteVehicle       `json:"allowedVehicles"`
-	PendingPairing     *RemotePendingPairing `json:"pendingPairing,omitempty"`
-	HandsetBrakeSecs   uint                  `json:"handsetBrakeSecs,omitempty"`
-	AvailableProtocols []RemoteProtocolInfo  `json:"availableProtocols"`
-	// Z21ServerEnabled is kept for the Z21 UI until a dedicated protocol picker ships.
-	Z21ServerEnabled bool `json:"z21ServerEnabled"`
+	AvailableProtocols []cmd.RemoteProtocolInfo `json:"availableProtocols"`
+	MyHandsets
 }
 
-// RemoteVehicle is one vehicle in the paired scope.
-type RemoteVehicle struct {
-	VehicleID string `json:"vehicleId"`
-	Addr      uint16 `json:"addr"`
+// MyHandsets is the live part of RemoteStatus.
+type MyHandsets struct {
+	PendingPairing *RemotePendingPairing `json:"pendingPairing"`
+	Handsets       []cmd.Handset         `json:"handsets"`
+}
+
+// MyHandsetsChanged is the remote.myHandsetsChanged event.
+type MyHandsetsChanged struct {
+	CommandStationID uint `json:"commandStationId"`
+	MyHandsets
+}
+
+// RemoteHandsets is returned by GET /layouts/{id}/remotes/handsets.
+type RemoteHandsets struct {
+	Handsets []cmd.Handset `json:"handsets"`
+}
+
+// RemoteHandsetsChanged is the remote.handsetsChanged event: all handsets of one
+// command station.
+type RemoteHandsetsChanged struct {
+	CommandStationID uint          `json:"commandStationId"`
+	Handsets         []cmd.Handset `json:"handsets"`
 }
 
 // RemotePendingPairing is an in-flight pairing code.
@@ -40,8 +43,32 @@ type RemotePendingPairing struct {
 	PairingCV4       int    `json:"pairingCV4,omitempty"`
 	PairingCode      string `json:"pairingCode,omitempty"`
 	DisplayLabel     string `json:"displayLabel"`
+	CreatedAt        int64  `json:"createdAt"`
 	ExpiresAt        int64  `json:"expiresAt"`
 	HandsetBrakeSecs uint   `json:"handsetBrakeSecs,omitempty"`
+}
+
+// ToRemoteStatus maps the status of one user on one command station.
+func ToRemoteStatus(in cmd.RemoteStatus) RemoteStatus {
+	return RemoteStatus{AvailableProtocols: in.AvailableProtocols, MyHandsets: ToMyHandsets(in.MyHandsets)}
+}
+
+// ToMyHandsets maps the live part of the status.
+func ToMyHandsets(in cmd.MyHandsets) MyHandsets {
+	out := MyHandsets{Handsets: in.Handsets}
+	if p := in.Pending; p != nil {
+		out.PendingPairing = &RemotePendingPairing{
+			Protocol:         p.Protocol,
+			PairingCV3:       p.PairingCV3,
+			PairingCV4:       p.PairingCV4,
+			PairingCode:      p.PairingCode,
+			DisplayLabel:     p.DisplayLabel,
+			CreatedAt:        p.CreatedAt,
+			ExpiresAt:        remotepairing.PendingExpiresAt(*p).UnixMilli(),
+			HandsetBrakeSecs: contract.NormaliseHandsetBrakeSecs(p.HandsetBrakeSecs),
+		}
+	}
+	return out
 }
 
 // RemotePairingResponse is returned by POST …/remotes/{protocol}/pairing.
@@ -51,33 +78,10 @@ type RemotePairingResponse struct {
 	PairingCV4       int    `json:"pairingCV4,omitempty"`
 	PairingCode      string `json:"pairingCode,omitempty"`
 	DisplayLabel     string `json:"displayLabel"`
+	CreatedAt        int64  `json:"createdAt"`
 	ExpiresAt        int64  `json:"expiresAt"`
 	HandsetBrakeSecs uint   `json:"handsetBrakeSecs"`
 	Instructions     string `json:"instructions"`
-}
-
-// RemoteClientsResponse is returned by GET …/remotes/clients.
-type RemoteClientsResponse struct {
-	LayoutID         uint                   `json:"layoutId"`
-	CommandStationID uint                   `json:"commandStationId"`
-	IPStickiness     bool                   `json:"ipStickiness"`
-	UpdatedAt        int64                  `json:"updatedAt"`
-	Clients          []RemoteClientResponse `json:"clients"`
-}
-
-// RemoteClientResponse describes one inbound handset participant.
-type RemoteClientResponse struct {
-	ClientKey        string `json:"clientKey"`
-	Protocol         string `json:"protocol,omitempty"`
-	IP               string `json:"ip"`
-	Port             int    `json:"port"`
-	Paired           bool   `json:"paired"`
-	UserID           uint   `json:"userId,omitempty"`
-	UserLogin        string `json:"userLogin,omitempty"`
-	LastSeenAt       int64  `json:"lastSeenAt"`
-	ConnectedAt      int64  `json:"connectedAt"`
-	SessionExpiresAt int64  `json:"sessionExpiresAt,omitempty"`
-	IdleBraked       bool   `json:"idleBraked"`
 }
 
 // ToRemotePairingResponse maps a pending wire to the pairing response.
@@ -85,6 +89,7 @@ func ToRemotePairingResponse(req contract.RemotePendingWire) RemotePairingRespon
 	out := RemotePairingResponse{
 		Protocol:         req.Protocol,
 		DisplayLabel:     req.DisplayLabel,
+		CreatedAt:        req.CreatedAt,
 		ExpiresAt:        remotepairing.PendingExpiresAt(req).UnixMilli(),
 		HandsetBrakeSecs: contract.NormaliseHandsetBrakeSecs(req.HandsetBrakeSecs),
 	}
@@ -98,36 +103,4 @@ func ToRemotePairingResponse(req contract.RemotePendingWire) RemotePairingRespon
 		out.Instructions = "Select the “Pair with BigFred” locomotive (address 3) from the loco list and press function keys F0–F9 for each digit, or set your device name to the six-digit code without spaces."
 	}
 	return out
-}
-
-// ToRemoteClientsResponse maps a clients snapshot to the wire response.
-func ToRemoteClientsResponse(snap contract.RemoteClientsSnapshotWire) RemoteClientsResponse {
-	out := RemoteClientsResponse{
-		LayoutID:         snap.LayoutID,
-		CommandStationID: snap.CommandStationID,
-		IPStickiness:     snap.IPStickiness,
-		UpdatedAt:        snap.UpdatedAt,
-		Clients:          make([]RemoteClientResponse, 0, len(snap.Clients)),
-	}
-	for _, c := range snap.Clients {
-		out.Clients = append(out.Clients, RemoteClientResponse{
-			ClientKey:        c.ClientKey,
-			Protocol:         c.Protocol,
-			IP:               c.IP,
-			Port:             c.Port,
-			Paired:           c.Paired,
-			UserID:           c.UserID,
-			UserLogin:        c.UserLogin,
-			LastSeenAt:       c.LastSeenAt,
-			ConnectedAt:      c.ConnectedAt,
-			SessionExpiresAt: c.SessionExpiresAt,
-			IdleBraked:       c.IdleBraked,
-		})
-	}
-	return out
-}
-
-// PtrInt64 returns a pointer to v.
-func PtrInt64(v int64) *int64 {
-	return &v
 }

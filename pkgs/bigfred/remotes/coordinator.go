@@ -2,6 +2,7 @@ package remotes
 
 import (
 	"context"
+	"net"
 	"sync"
 	"time"
 
@@ -198,13 +199,47 @@ func (c *Coordinator) Run(ctx context.Context) {
 	})
 	ticker := time.NewTicker(c.cfg.SweeperInterval)
 	defer ticker.Stop()
+	orphans := time.NewTimer(defaultIdleEvict)
+	defer orphans.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			c.bgWg.Wait()
 			return
+		case <-orphans.C:
+			c.unpairOrphans(ctx)
 		case <-ticker.C:
 			c.sweep(ctx)
+		}
+	}
+}
+
+// unpairOrphans runs once, an idle window after the start. It ends the sessions
+// whose protocol drops a silent client (Z21 without IP stickiness) and that have
+// not spoken since: the sweep cannot see them, as presence was lost with the
+// previous process, and each change of the UDP port leaves another one behind.
+func (c *Coordinator) unpairOrphans(ctx context.Context) {
+	if c.cfg.Store == nil {
+		return
+	}
+	sessions, err := c.cfg.Store.ListActive(ctx, c.cfg.LayoutID, c.cfg.CommandStationID)
+	if err != nil {
+		c.cfg.Log.WithError(err).Warn("remote orphan sessions: list")
+		return
+	}
+	for _, sess := range sessions {
+		c.policiesMu.RLock()
+		policy, served := c.policies[sess.Protocol]
+		c.policiesMu.RUnlock()
+		// A protocol that is switched off now cannot have heard its handsets.
+		if !served || policy.SweepKeepsPairing || policy.IPStickiness {
+			continue
+		}
+		if _, present := c.registry.Get(sess.ClientKey); present {
+			continue
+		}
+		if err := c.cfg.Store.Unpair(ctx, c.cfg.LayoutID, c.cfg.CommandStationID, sess.ClientKey); err != nil {
+			c.cfg.Log.WithError(err).WithField("client", sess.ClientKey).Warn("remote orphan session: unpair")
 		}
 	}
 }
@@ -369,16 +404,21 @@ func (c *Coordinator) handleSyncMessage(ctx context.Context, msg *redis.Message)
 		return
 	}
 	if ev.Action == contract.RemoteSessionSyncUnpair {
-		c.unpairMu.RLock()
-		hooks := append([]func(string){}, c.onUnpair...)
-		c.unpairMu.RUnlock()
-		for _, fn := range hooks {
-			fn(ev.ClientKey)
-		}
+		c.ReleaseLocos(ev.ClientKey)
 	}
 	c.registry.MarkSynced(ev.ClientKey)
-	c.markDirty()
-	c.PublishSnapshotThrottled(ctx)
+	_ = c.PublishSnapshot(ctx)
+}
+
+// ReleaseLocos stops and frees what a still connected handset holds, because its
+// session ended or now belongs to somebody else.
+func (c *Coordinator) ReleaseLocos(clientKey string) {
+	c.unpairMu.RLock()
+	hooks := append([]func(string){}, c.onUnpair...)
+	c.unpairMu.RUnlock()
+	for _, fn := range hooks {
+		fn(clientKey)
+	}
 }
 
 // syncPairedClientGeneric is the fallback re-sync for protocols without a
@@ -479,7 +519,7 @@ func (c *Coordinator) BuildSnapshot() contract.RemoteClientsSnapshotWire {
 		w := contract.RemoteClientWire{
 			ClientKey:   cl.Key,
 			Protocol:    cl.Protocol,
-			IP:          cl.Addr.IP.String(),
+			IP:          ipString(cl.Addr.IP),
 			Port:        cl.Addr.Port,
 			Paired:      cl.Session != nil,
 			LastSeenAt:  cl.LastSeen.UnixMilli(),
@@ -502,6 +542,14 @@ func (c *Coordinator) BuildSnapshot() contract.RemoteClientsSnapshotWire {
 		UpdatedAt:        now.UnixMilli(),
 		Clients:          out,
 	}
+}
+
+// ipString is "" for an unknown address, where net.IP prints "<nil>".
+func ipString(ip net.IP) string {
+	if len(ip) == 0 {
+		return ""
+	}
+	return ip.String()
 }
 
 func (c *Coordinator) snapshotIPStickiness() bool {
@@ -663,8 +711,7 @@ func (c *Coordinator) dropPresence(ctx context.Context, key string) {
 	for _, fn := range hooks {
 		fn(key)
 	}
-	c.markDirty()
-	c.PublishSnapshotThrottled(ctx)
+	_ = c.PublishSnapshot(ctx)
 }
 
 // Evict removes one client and unpairs it in Redis.

@@ -84,6 +84,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(chimiddleware.RequestID)
+	r.Use(withPeerAddr)
 	r.Use(chimiddleware.RealIP)
 	r.Use(MetricsMiddleware(cfg.Metrics))
 	r.Use(chimiddleware.Logger)
@@ -122,10 +123,15 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	radioH := NewRadioHandler(cfg.Radio)
 	auditH := NewAuditHandler(cfg.Audit)
 	leaseH := NewLeaseHandler(cfg.Leases, cfg.Auth)
-	remoteH := NewRemoteHandler(cfg.Remote, cfg.Auth)
-	handsetLimiter := newHandsetPairingLimiter()
-	handsetPairingH := NewHandsetPairingHandler(cfg.Auth, cfg.Layouts, cfg.Remote, cfg.Audit, handsetLimiter)
-	handsetSessionH := NewHandsetSessionHandler(cfg.Auth, cfg.Layouts, cfg.Remote, cfg.Audit, handsetLimiter)
+	remoteH := NewRemoteHandler(cfg.Remote, cfg.Auth, cfg.Audit)
+	handsetH := NewHandsetAPIHandler(cfg.Remote, cfg.Audit)
+
+	// Called by the handsets themselves, which have no browser session.
+	r.Route("/handsets-api/v1", func(r chi.Router) {
+		r.Post("/remotes/register", handsetH.Register)
+		r.Post("/remotes/pair-with-code", handsetH.PairWithCode)
+		r.Post("/remotes/report", handsetH.Report)
+	})
 
 	r.Route("/api/v1", func(r chi.Router) {
 		// WebSocket upgrade — auth reads cookie / ?token= inline.
@@ -146,8 +152,6 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		// Public auth endpoints (login does its own credential check).
 		r.Post("/auth/login", authH.Login)
 		r.Post("/auth/logout", authH.Logout)
-		r.Post("/remotes/handset-pairing", handsetPairingH.Start)
-		r.Post("/remotes/handset-session", handsetSessionH.Status)
 
 		if cfg.OAuth != nil {
 			oauthH := NewOAuthHandler(cfg.OAuth, cfg.Auth)
@@ -242,7 +246,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			r.Get("/layouts/{id}/interlockings", layoutH.ListInterlockings)
 			r.Get("/layouts/{id}/command-stations", layoutH.ListCommandStations)
 			r.Get("/layouts/{id}/command-stations/{csid}/remotes/status", remoteH.GetStatus)
-			r.Get("/layouts/{id}/command-stations/{csid}/remotes/clients", remoteH.ListClients)
+			r.Get("/layouts/{id}/remotes/handsets", remoteH.ListHandsets)
+			r.Delete("/layouts/{id}/command-stations/{csid}/remotes/handsets", remoteH.UnpairAny)
 			r.Post("/layouts/{id}/command-stations/{csid}/remotes/{protocol}/pairing", remoteH.StartPairing)
 			r.Delete("/layouts/{id}/command-stations/{csid}/remotes/pairing", remoteH.CancelPairing)
 			r.Patch("/layouts/{id}/command-stations/{csid}/remotes/session", remoteH.UpdateSession)

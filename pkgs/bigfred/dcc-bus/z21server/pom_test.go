@@ -29,7 +29,7 @@ func TestVirtualPOMReadWriteUnpaired(t *testing.T) {
 	client := reg.Touch(remote, time.Now().UTC(), false)
 	s := &Server{
 		registry: reg,
-		pairing:  NewPairingHandler(nil, 1, 1, reg, nil, nil),
+		pairing:  NewPairingHandler(nil, 1, 1, reg, nil),
 	}
 	write := buildPOMWriteByte(3, 5, 42)
 	s.handlePOMWrite(context.Background(), remote, client, write)
@@ -52,7 +52,7 @@ func TestPOMWriteIgnoredWhenPaired(t *testing.T) {
 	reg.SetPaired(client.Key, &contract.Z21PairingActiveWire{UserID: 1})
 	s := &Server{
 		registry: reg,
-		pairing:  NewPairingHandler(nil, 1, 1, reg, nil, nil),
+		pairing:  NewPairingHandler(nil, 1, 1, reg, nil),
 	}
 	s.handlePOMWrite(context.Background(), remote, client, buildPOMWriteByte(3, 5, 99))
 	if _, found := reg.GetVirtualCV(client.Key, 3, 5); found {

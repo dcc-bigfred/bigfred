@@ -13,7 +13,6 @@ const (
 
 	RemotePairingReqKeyTmpl       = "bigfred:remote:req:%d:%d:%s"
 	RemotePairingActiveKeyTmpl    = "bigfred:remote:active:%d:%d:%s"
-	RemotePairingByUserKeyTmpl    = "bigfred:remote:byuser:%d:%d:%d"
 	RemotePairingReqByUserKeyTmpl = "bigfred:remote:reqbyuser:%d:%d:%d"
 	RemotePairingReqDedupKeyTmpl  = "bigfred:remote:reqdedup:%d:%d:%s"
 	RemoteClientsSnapshotKeyTmpl  = "bigfred:remote:clients:%d:%d"
@@ -36,14 +35,9 @@ func RemotePairingActiveKey(layoutID, commandStationID uint, clientKey string) s
 }
 
 // RemotePairingActiveKeyPrefix is the Redis key prefix for all active sessions on
-// one command station (used by Lua eviction scripts).
+// one command station.
 func RemotePairingActiveKeyPrefix(layoutID, commandStationID uint) string {
 	return fmt.Sprintf("bigfred:remote:active:%d:%d:", layoutID, commandStationID)
-}
-
-// RemotePairingByUserKey points at the active clientKey for one user (STRING).
-func RemotePairingByUserKey(layoutID, commandStationID, userID uint) string {
-	return fmt.Sprintf(RemotePairingByUserKeyTmpl, layoutID, commandStationID, userID)
 }
 
 // RemotePairingReqByUserKey points at the pending req key for one user.
@@ -74,6 +68,7 @@ func RemoteSessionSyncChannel(layoutID, commandStationID uint) string {
 
 // RemoteSessionSyncAction enumerates the REST mutations loco-server signals.
 const (
+	RemoteSessionSyncPair   = "pair"
 	RemoteSessionSyncUnpair = "unpair"
 	RemoteSessionSyncScope  = "scope"
 )
@@ -122,8 +117,6 @@ type RemotePendingWire struct {
 	PairingCV4 int `json:"pairingCV4,omitempty"`
 	// WiThrottle-only 6-digit pairing code (omitempty for other protocols).
 	PairingCode string `json:"pairingCode,omitempty"`
-	// ExpectedClientKey restricts completion to a pre-declared handset (optional).
-	ExpectedClientKey string `json:"expectedClientKey,omitempty"`
 }
 
 // RemoteSessionWire is stored at RemotePairingActiveKey until idle evict or logoff.
@@ -144,6 +137,9 @@ type RemoteSessionWire struct {
 	PairingCV3       int    `json:"pairingCV3,omitempty"`
 	PairingCV4       int    `json:"pairingCV4,omitempty"`
 	PairingCode      string `json:"pairingCode,omitempty"`
+	// Name and IP are what the handset last connected with (WiThrottle).
+	Name string `json:"name,omitempty"`
+	IP   string `json:"ip,omitempty"`
 }
 
 // MarshalRemotePending encodes a pending pairing request for Redis SET.

@@ -20,6 +20,20 @@ type speedRecordingStation struct {
 	commandstation.StubStation
 	mu    sync.Mutex
 	calls []speedCall
+	fns   []uint8
+}
+
+func (s *speedRecordingStation) SendFn(_ commandstation.Mode, _ commandstation.LocoAddr, fn commandstation.FuncNum, _ bool) error {
+	s.mu.Lock()
+	s.fns = append(s.fns, uint8(fn))
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *speedRecordingStation) functions() []uint8 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]uint8(nil), s.fns...)
 }
 
 func (s *speedRecordingStation) SetSpeed(addr commandstation.LocoAddr, speed uint8, forward bool, _ uint8) error {

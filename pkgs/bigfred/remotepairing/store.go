@@ -1,14 +1,17 @@
 // Package remotepairing is the shared Redis store for inbound handset pairing.
-// loco-server creates pending requests; dcc-bus completes pairing and
-// maintains active sessions (one pilot per user per command station).
+// loco-server creates pending requests and sessions of handsets that register
+// over HTTP; dcc-bus completes the other pairings and maintains active sessions.
+// A user may have any number of handsets per command station.
 package remotepairing
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -19,12 +22,15 @@ import (
 )
 
 var (
-	ErrDuplicatePair     = errors.New("remotepairing: duplicate pairing code among pending requests")
-	ErrInvalidPairingCV  = errors.New("remotepairing: invalid pairing CV value")
-	ErrUserAlreadyPaired = errors.New("remotepairing: user already has an active handset session")
+	ErrDuplicatePair    = errors.New("remotepairing: duplicate pairing code among pending requests")
+	ErrInvalidPairingCV = errors.New("remotepairing: invalid pairing CV value")
 )
 
 const maxPairGenerationAttempts = 32
+
+// scanCount is the SCAN batch: the hub database is small, so one or two round
+// trips cover it.
+const scanCount = 1000
 
 // luaDropEmptyArrays omits empty Lua tables before cjson.encode so Redis
 // lua-cjson does not rewrite vehicleIds/allowedAddrs from [] to {}.
@@ -48,54 +54,34 @@ const dedupTTLSlack = 30 * time.Second
 var completePairingScript = redis.NewScript(`
 local reqKey = KEYS[1]
 local activeKey = KEYS[2]
-local activeByUserKey = KEYS[3]
-local pendingByUserKey = KEYS[4]
-local dedupKey = KEYS[5]
-local activePrefix = ARGV[1]
-local pairLabel = ARGV[2]
-local clientKey = ARGV[3]
-local activePayload = ARGV[4]
-local sessionTTL = ARGV[5]
+local pendingByUserKey = KEYS[3]
+local dedupKey = KEYS[4]
+local pairLabel = ARGV[1]
+local activePayload = ARGV[2]
+local sessionTTL = ARGV[3]
 
 if redis.call('GET', reqKey) == false then
-  return {0, ''}
+  return 0
 end
-
-local priorClientKey = redis.call('GET', activeByUserKey)
-local evicted = ''
-if priorClientKey ~= false and priorClientKey ~= clientKey then
-  redis.call('DEL', activePrefix .. priorClientKey)
-  evicted = priorClientKey
-end
-
-if sessionTTL ~= '' then
-  redis.call('SET', activeKey, activePayload, 'PX', sessionTTL)
-  redis.call('SET', activeByUserKey, clientKey, 'PX', sessionTTL)
-else
-  redis.call('SET', activeKey, activePayload)
-  redis.call('SET', activeByUserKey, clientKey)
-end
+redis.call('SET', activeKey, activePayload, 'PX', sessionTTL)
 redis.call('DEL', reqKey)
 redis.call('DEL', pendingByUserKey)
 if dedupKey ~= '' and pairLabel ~= '' then
   redis.call('SREM', dedupKey, pairLabel)
 end
-return {1, evicted}
+return 1
 `)
 
-var unpairScript = redis.NewScript(`
-local activeKey = KEYS[1]
-local byUserKey = KEYS[2]
-local clientKey = ARGV[1]
-
-if redis.call('GET', activeKey) == false then
-  return 0
-end
-redis.call('DEL', activeKey)
-local cur = redis.call('GET', byUserKey)
-if cur == clientKey then
-  redis.call('DEL', byUserKey)
-end
+// describeSessionScript records what dcc-bus learns about a connected handset.
+// Empty arguments leave the stored value alone; the TTL is preserved.
+var describeSessionScript = redis.NewScript(luaDropEmptyArrays + `
+local v = redis.call('GET', KEYS[1])
+if v == false then return 0 end
+local s = cjson.decode(v)
+if ARGV[1] ~= '' then s['name'] = ARGV[1] end
+if ARGV[2] ~= '' then s['ip'] = ARGV[2] end
+drop_empty_scope(s)
+redis.call('SET', KEYS[1], cjson.encode(s), 'KEEPTTL')
 return 1
 `)
 
@@ -119,10 +105,6 @@ if ttl and ttl > 0 then
 else
   redis.call('SET', KEYS[1], cjson.encode(s))
 end
-if ARGV[2] ~= '' and s['userId'] and s['clientKey'] then
-  local byUser = string.format('bigfred:remote:byuser:%s:%s:%s', ARGV[3], ARGV[4], tostring(s['userId']))
-  redis.call('SET', byUser, s['clientKey'], 'PX', tonumber(ARGV[2]))
-end
 return 1
 `)
 
@@ -133,20 +115,14 @@ return 1
 // concurrently). Used by the coordinator's batched seen-flusher (WS-1b).
 var touchSeenBatchScript = redis.NewScript(luaDropEmptyArrays + `
 local ttl = ARGV[1]
-local layoutId = ARGV[2]
-local csId = ARGV[3]
 for i = 1, #KEYS do
   local v = redis.call('GET', KEYS[i])
   if v then
     local s = cjson.decode(v)
-    s['lastSeenAt'] = tonumber(ARGV[i+3])
+    s['lastSeenAt'] = tonumber(ARGV[i+1])
     drop_empty_scope(s)
     if ttl ~= '' then
       redis.call('SET', KEYS[i], cjson.encode(s), 'PX', ttl)
-      if s['userId'] and s['clientKey'] then
-        local byUser = string.format('bigfred:remote:byuser:%s:%s:%s', layoutId, csId, tostring(s['userId']))
-        redis.call('SET', byUser, s['clientKey'], 'PX', ttl)
-      end
     else
       local pttl = redis.call('PTTL', KEYS[i])
       if pttl and pttl > 0 then
@@ -192,77 +168,8 @@ func NewStore(client *redis.Client) *Store {
 	return &Store{client: client, rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
 }
 
-// CreatePendingInput carries the user-selected vehicle scope for a new pending req.
-type CreatePendingInput struct {
-	LayoutID         uint
-	CommandStationID uint
-	Protocol         string
-	UserID           uint
-	ReqID            string
-	DisplayLabel     string
-	VehicleIDs       []string
-	AllowedAddrs     []uint16
-	AllowAllVehicles bool
-	HandsetBrakeSecs uint
-	PairingCV3       int
-	PairingCV4       int
-}
-
-// CreatePending deletes any prior pending req for the user, rejects when the
-// user already has an active session, and stores the new pending request.
-func (s *Store) CreatePending(ctx context.Context, in CreatePendingInput) (contract.RemotePendingWire, error) {
-	if in.Protocol == "" {
-		return contract.RemotePendingWire{}, errors.New("remotepairing: protocol is required")
-	}
-	if in.ReqID == "" {
-		return contract.RemotePendingWire{}, errors.New("remotepairing: req id is required")
-	}
-
-	if err := s.rejectIfUserPaired(ctx, in.LayoutID, in.CommandStationID, in.UserID); err != nil {
-		return contract.RemotePendingWire{}, err
-	}
-
-	if err := s.clearUserPending(ctx, in.LayoutID, in.CommandStationID, in.UserID); err != nil {
-		return contract.RemotePendingWire{}, err
-	}
-
-	now := contract.NowMS()
-	req := contract.RemotePendingWire{
-		LayoutID:         in.LayoutID,
-		CommandStationID: in.CommandStationID,
-		Protocol:         in.Protocol,
-		UserID:           in.UserID,
-		ReqID:            in.ReqID,
-		DisplayLabel:     in.DisplayLabel,
-		VehicleIDs:       append([]string(nil), in.VehicleIDs...),
-		AllowedAddrs:     append([]uint16(nil), in.AllowedAddrs...),
-		AllowAllVehicles: in.AllowAllVehicles,
-		HandsetBrakeSecs: contract.NormaliseHandsetBrakeSecs(in.HandsetBrakeSecs),
-		CreatedAt:        now,
-		PairingCV3:       in.PairingCV3,
-		PairingCV4:       in.PairingCV4,
-	}
-	payload, err := contract.MarshalRemotePending(req)
-	if err != nil {
-		return contract.RemotePendingWire{}, err
-	}
-
-	reqKey := contract.RemotePairingReqKey(in.LayoutID, in.CommandStationID, in.ReqID)
-	reqByUserKey := contract.RemotePairingReqByUserKey(in.LayoutID, in.CommandStationID, in.UserID)
-	pipe := s.client.TxPipeline()
-	pipe.Set(ctx, reqKey, payload, contract.RemotePairingReqTTL)
-	pipe.Set(ctx, reqByUserKey, reqKey, contract.RemotePairingReqTTL)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return contract.RemotePendingWire{}, err
-	}
-	return req, nil
-}
-
 // CreateZ21PairingRequest generates a unique CV3/CV4 pair and stores a Z21 pending req.
 func (s *Store) CreateZ21PairingRequest(ctx context.Context, in CreateZ21PairingInput) (contract.RemotePendingWire, error) {
-	if err := s.rejectIfUserPaired(ctx, in.LayoutID, in.CommandStationID, in.UserID); err != nil {
-		return contract.RemotePendingWire{}, err
-	}
 	if err := s.clearUserPending(ctx, in.LayoutID, in.CommandStationID, in.UserID); err != nil {
 		return contract.RemotePendingWire{}, err
 	}
@@ -342,22 +249,18 @@ type CreateZ21PairingInput struct {
 
 // CreateWithrottlePairingInput carries the user-selected vehicle scope for WiThrottle pairing.
 type CreateWithrottlePairingInput struct {
-	LayoutID          uint
-	CommandStationID  uint
-	UserID            uint
-	UserLogin         string
-	VehicleIDs        []string
-	AllowedAddrs      []uint16
-	AllowAllVehicles  bool
-	HandsetBrakeSecs  uint
-	ExpectedClientKey string
+	LayoutID         uint
+	CommandStationID uint
+	UserID           uint
+	UserLogin        string
+	VehicleIDs       []string
+	AllowedAddrs     []uint16
+	AllowAllVehicles bool
+	HandsetBrakeSecs uint
 }
 
 // CreateWithrottlePairingRequest generates a unique 6-digit code and stores a WiThrottle pending req.
 func (s *Store) CreateWithrottlePairingRequest(ctx context.Context, in CreateWithrottlePairingInput) (contract.RemotePendingWire, error) {
-	if err := s.rejectIfUserPaired(ctx, in.LayoutID, in.CommandStationID, in.UserID); err != nil {
-		return contract.RemotePendingWire{}, err
-	}
 	if err := s.clearUserPending(ctx, in.LayoutID, in.CommandStationID, in.UserID); err != nil {
 		return contract.RemotePendingWire{}, err
 	}
@@ -381,20 +284,19 @@ func (s *Store) CreateWithrottlePairingRequest(ctx context.Context, in CreateWit
 		}
 
 		req := contract.RemotePendingWire{
-			LayoutID:          in.LayoutID,
-			CommandStationID:  in.CommandStationID,
-			Protocol:          contract.RemoteProtocolWithrottle,
-			UserID:            in.UserID,
-			UserLogin:         in.UserLogin,
-			ReqID:             reqID,
-			DisplayLabel:      contract.WithrottlePairingDisplayLabel(code),
-			VehicleIDs:        append([]string(nil), in.VehicleIDs...),
-			AllowedAddrs:      append([]uint16(nil), in.AllowedAddrs...),
-			AllowAllVehicles:  in.AllowAllVehicles,
-			HandsetBrakeSecs:  contract.NormaliseHandsetBrakeSecs(in.HandsetBrakeSecs),
-			CreatedAt:         now,
-			PairingCode:       code,
-			ExpectedClientKey: in.ExpectedClientKey,
+			LayoutID:         in.LayoutID,
+			CommandStationID: in.CommandStationID,
+			Protocol:         contract.RemoteProtocolWithrottle,
+			UserID:           in.UserID,
+			UserLogin:        in.UserLogin,
+			ReqID:            reqID,
+			DisplayLabel:     contract.WithrottlePairingDisplayLabel(code),
+			VehicleIDs:       append([]string(nil), in.VehicleIDs...),
+			AllowedAddrs:     append([]uint16(nil), in.AllowedAddrs...),
+			AllowAllVehicles: in.AllowAllVehicles,
+			HandsetBrakeSecs: contract.NormaliseHandsetBrakeSecs(in.HandsetBrakeSecs),
+			CreatedAt:        now,
+			PairingCode:      code,
 		}
 		payload, err := contract.MarshalRemotePending(req)
 		if err != nil {
@@ -415,24 +317,6 @@ func (s *Store) CreateWithrottlePairingRequest(ctx context.Context, in CreateWit
 		return req, nil
 	}
 	return contract.RemotePendingWire{}, ErrDuplicatePair
-}
-
-func (s *Store) rejectIfUserPaired(ctx context.Context, layoutID, commandStationID, userID uint) error {
-	byUser := contract.RemotePairingByUserKey(layoutID, commandStationID, userID)
-	clientKey, err := s.client.Get(ctx, byUser).Result()
-	if err == redis.Nil || clientKey == "" {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if _, ok, err := s.GetActiveByClientKey(ctx, layoutID, commandStationID, clientKey); err != nil {
-		return err
-	} else if !ok {
-		_, _ = s.client.Del(ctx, byUser).Result()
-		return nil
-	}
-	return ErrUserAlreadyPaired
 }
 
 // GetPendingByUser returns the user's current pending pairing request, if any.
@@ -504,44 +388,89 @@ func (s *Store) GetActiveByClientKeyTTL(ctx context.Context, layoutID, commandSt
 	return active, ttl, true, nil
 }
 
-// ListActiveByUser returns the active session for userID, if any (at most one).
+// ListActive returns every paired session on one command station, connected or
+// not, oldest pairing first.
+func (s *Store) ListActive(ctx context.Context, layoutID, commandStationID uint) ([]contract.RemoteSessionWire, error) {
+	pattern := contract.RemotePairingActiveKeyPrefix(layoutID, commandStationID) + "*"
+	seen := make(map[string]struct{})
+	var keys []string
+	iter := s.client.Scan(ctx, 0, pattern, scanCount).Iterator()
+	for iter.Next(ctx) {
+		key := iter.Val()
+		if _, dup := seen[key]; dup { // SCAN may return a key twice
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	if err := iter.Err(); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	values, err := s.client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]contract.RemoteSessionWire, 0, len(values))
+	for _, v := range values {
+		raw, ok := v.(string)
+		if !ok { // expired between SCAN and MGET
+			continue
+		}
+		active, err := contract.UnmarshalRemoteSession([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, active)
+	}
+	slices.SortFunc(out, func(a, b contract.RemoteSessionWire) int {
+		return cmp.Or(cmp.Compare(a.PairedAt, b.PairedAt), cmp.Compare(a.ClientKey, b.ClientKey))
+	})
+	return out, nil
+}
+
+// ListActiveByUser returns the user's paired sessions on one command station.
 func (s *Store) ListActiveByUser(ctx context.Context, layoutID, commandStationID, userID uint) ([]contract.RemoteSessionWire, error) {
-	byUserKey := contract.RemotePairingByUserKey(layoutID, commandStationID, userID)
-	clientKey, err := s.client.Get(ctx, byUserKey).Result()
-	if err == redis.Nil {
-		return nil, nil
-	}
+	all, err := s.ListActive(ctx, layoutID, commandStationID)
 	if err != nil {
 		return nil, err
 	}
-	active, ok, err := s.GetActiveByClientKey(ctx, layoutID, commandStationID, clientKey)
+	return slices.DeleteFunc(all, func(a contract.RemoteSessionWire) bool { return a.UserID != userID }), nil
+}
+
+// CreateSession pairs a handset without a code. It replaces an earlier session of
+// the same handset, whoever it belonged to.
+func (s *Store) CreateSession(ctx context.Context, layoutID, commandStationID uint, active contract.RemoteSessionWire) error {
+	payload, err := contract.MarshalRemoteSession(active)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if !ok {
-		_, _ = s.client.Del(ctx, byUserKey).Result()
-		return nil, nil
-	}
-	return []contract.RemoteSessionWire{active}, nil
+	key := contract.RemotePairingActiveKey(layoutID, commandStationID, active.ClientKey)
+	return s.client.Set(ctx, key, payload, contract.RemoteStickySessionIdle).Err()
+}
+
+// DescribeSession records the name and address of a connected handset. Empty
+// values are left as they are; a missing session is not an error.
+func (s *Store) DescribeSession(ctx context.Context, layoutID, commandStationID uint, clientKey, name, ip string) error {
+	key := contract.RemotePairingActiveKey(layoutID, commandStationID, clientKey)
+	return describeSessionScript.Run(ctx, s.client, []string{key}, name, ip).Err()
 }
 
 // CompletePairing atomically promotes a pending req to an active session.
-// priorEvicted is set when a previous session for the same user was removed.
-func (s *Store) CompletePairing(ctx context.Context, layoutID, commandStationID uint, reqID, clientKey string, pairedAt int64, dedupLabel string) (contract.RemoteSessionWire, bool, string, error) {
+func (s *Store) CompletePairing(ctx context.Context, layoutID, commandStationID uint, reqID, clientKey string, pairedAt int64, dedupLabel string) (contract.RemoteSessionWire, bool, error) {
 	reqKey := contract.RemotePairingReqKey(layoutID, commandStationID, reqID)
 	raw, err := s.client.Get(ctx, reqKey).Result()
 	if err == redis.Nil {
-		return contract.RemoteSessionWire{}, false, "", nil
+		return contract.RemoteSessionWire{}, false, nil
 	}
 	if err != nil {
-		return contract.RemoteSessionWire{}, false, "", err
+		return contract.RemoteSessionWire{}, false, err
 	}
 	req, err := contract.UnmarshalRemotePending([]byte(raw))
 	if err != nil {
-		return contract.RemoteSessionWire{}, false, "", err
-	}
-	if req.ExpectedClientKey != "" && req.ExpectedClientKey != clientKey {
-		return contract.RemoteSessionWire{}, false, "", nil
+		return contract.RemoteSessionWire{}, false, err
 	}
 
 	active := contract.RemoteSessionWire{
@@ -561,10 +490,9 @@ func (s *Store) CompletePairing(ctx context.Context, layoutID, commandStationID 
 	}
 	payload, err := contract.MarshalRemoteSession(active)
 	if err != nil {
-		return contract.RemoteSessionWire{}, false, "", err
+		return contract.RemoteSessionWire{}, false, err
 	}
 
-	activePrefix := contract.RemotePairingActiveKeyPrefix(layoutID, commandStationID)
 	sessionTTL := strconv.FormatInt(contract.RemoteStickySessionIdle.Milliseconds(), 10)
 
 	dedupKey := ""
@@ -572,59 +500,43 @@ func (s *Store) CompletePairing(ctx context.Context, layoutID, commandStationID 
 		dedupKey = contract.RemotePairingReqDedupKey(layoutID, commandStationID, req.Protocol)
 	}
 
-	res, err := completePairingScript.Run(
+	completed, err := completePairingScript.Run(
 		ctx,
 		s.client,
 		[]string{
 			reqKey,
 			contract.RemotePairingActiveKey(layoutID, commandStationID, clientKey),
-			contract.RemotePairingByUserKey(layoutID, commandStationID, req.UserID),
 			contract.RemotePairingReqByUserKey(layoutID, commandStationID, req.UserID),
 			dedupKey,
 		},
-		activePrefix,
 		dedupLabel,
-		clientKey,
 		string(payload),
 		sessionTTL,
-	).Slice()
-	if err != nil {
-		return contract.RemoteSessionWire{}, false, "", err
+	).Bool()
+	if err != nil || !completed {
+		return contract.RemoteSessionWire{}, false, err
 	}
-	if len(res) < 2 {
-		return contract.RemoteSessionWire{}, false, "", nil
-	}
-	ok, _ := res[0].(int64)
-	if ok == 0 {
-		return contract.RemoteSessionWire{}, false, "", nil
-	}
-	evicted, _ := res[1].(string)
-	return active, true, evicted, nil
+	return active, true, nil
 }
 
-// PairViaCV3CV4 completes Z21 pairing from CV3/CV4 values. The returned
-// evictedClientKey is the prior session's clientKey when pairing evicted
-// a previous handset for the same user (empty otherwise); the caller is
-// responsible for cleaning up that client's in-process state.
-func (s *Store) PairViaCV3CV4(ctx context.Context, layoutID, commandStationID uint, pairingCV3, pairingCV4 int, clientKey string, pairedAt int64) (contract.RemoteSessionWire, bool, string, error) {
+// PairViaCV3CV4 completes Z21 pairing from CV3/CV4 values.
+func (s *Store) PairViaCV3CV4(ctx context.Context, layoutID, commandStationID uint, pairingCV3, pairingCV4 int, clientKey string, pairedAt int64) (contract.RemoteSessionWire, bool, error) {
 	if !contract.ValidPairingCV(pairingCV3) || !contract.ValidPairingCV(pairingCV4) {
-		return contract.RemoteSessionWire{}, false, "", ErrInvalidPairingCV
+		return contract.RemoteSessionWire{}, false, ErrInvalidPairingCV
 	}
 	reqID := contract.Z21PairReqID(pairingCV3, pairingCV4)
 	label := contract.Z21PairLabel(pairingCV3, pairingCV4)
-	active, ok, evicted, err := s.CompletePairing(ctx, layoutID, commandStationID, reqID, clientKey, pairedAt, label)
-	return active, ok, evicted, err
+	return s.CompletePairing(ctx, layoutID, commandStationID, reqID, clientKey, pairedAt, label)
 }
 
 // PairViaWithrottleCode completes WiThrottle pairing from a 6-digit code.
-func (s *Store) PairViaWithrottleCode(ctx context.Context, layoutID, commandStationID uint, code, clientKey string, pairedAt int64) (contract.RemoteSessionWire, bool, string, error) {
+func (s *Store) PairViaWithrottleCode(ctx context.Context, layoutID, commandStationID uint, code, clientKey string, pairedAt int64) (contract.RemoteSessionWire, bool, error) {
 	if !contract.ValidWithrottleCode(code) {
-		return contract.RemoteSessionWire{}, false, "", errors.New("remotepairing: invalid withrottle pairing code")
+		return contract.RemoteSessionWire{}, false, errors.New("remotepairing: invalid withrottle pairing code")
 	}
 	reqID := contract.WithrottlePairReqID(code)
 	label := contract.WithrottlePairLabel(code)
-	active, ok, evicted, err := s.CompletePairing(ctx, layoutID, commandStationID, reqID, clientKey, pairedAt, label)
-	return active, ok, evicted, err
+	return s.CompletePairing(ctx, layoutID, commandStationID, reqID, clientKey, pairedAt, label)
 }
 
 // TouchSeen updates lastSeenAt for a paired client atomically and refreshes
@@ -643,8 +555,6 @@ func (s *Store) TouchSeen(ctx context.Context, layoutID, commandStationID uint, 
 		[]string{key},
 		lastSeenAt,
 		ttlArg,
-		strconv.FormatUint(uint64(layoutID), 10),
-		strconv.FormatUint(uint64(commandStationID), 10),
 	).Int()
 	if err != nil {
 		if err == redis.Nil {
@@ -676,10 +586,8 @@ func (s *Store) TouchSeenBatch(ctx context.Context, layoutID, commandStationID u
 	if ttl > 0 {
 		ttlArg = strconv.FormatInt(ttl.Milliseconds(), 10)
 	}
-	args := make([]any, 0, 3+len(lastSeenAt))
+	args := make([]any, 0, 1+len(lastSeenAt))
 	args = append(args, ttlArg)
-	args = append(args, strconv.FormatUint(uint64(layoutID), 10))
-	args = append(args, strconv.FormatUint(uint64(commandStationID), 10))
 	for _, ts := range lastSeenAt {
 		args = append(args, ts)
 	}
@@ -732,41 +640,9 @@ func (s *Store) UpdateSessionScope(ctx context.Context, layoutID, commandStation
 	return active, true, nil
 }
 
-// Unpair removes one active session and drops it from the user index when it
-// still points at clientKey.
+// Unpair removes one active session. A missing session is not an error.
 func (s *Store) Unpair(ctx context.Context, layoutID, commandStationID uint, clientKey string) error {
-	key := contract.RemotePairingActiveKey(layoutID, commandStationID, clientKey)
-	raw, err := s.client.Get(ctx, key).Result()
-	if err == redis.Nil {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	active, err := contract.UnmarshalRemoteSession([]byte(raw))
-	if err != nil {
-		return err
-	}
-	_, err = unpairScript.Run(
-		ctx,
-		s.client,
-		[]string{key, contract.RemotePairingByUserKey(layoutID, commandStationID, active.UserID)},
-		clientKey,
-	).Int()
-	return err
-}
-
-// UnpairAllForUser removes the active session for one user on a command station.
-func (s *Store) UnpairAllForUser(ctx context.Context, layoutID, commandStationID, userID uint) error {
-	byUserKey := contract.RemotePairingByUserKey(layoutID, commandStationID, userID)
-	clientKey, err := s.client.Get(ctx, byUserKey).Result()
-	if err == redis.Nil {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return s.Unpair(ctx, layoutID, commandStationID, clientKey)
+	return s.client.Del(ctx, contract.RemotePairingActiveKey(layoutID, commandStationID, clientKey)).Err()
 }
 
 // CancelPendingPairing removes the user's pending pairing request, if any.

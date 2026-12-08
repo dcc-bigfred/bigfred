@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/contract"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/remotes"
+	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/domain"
 )
 
 const driverTestUser uint = 7
@@ -24,7 +26,10 @@ func newDriverFixture(t *testing.T, cfg Config, addrs ...uint16) *driverFixture 
 	t.Cleanup(cleanup)
 	vehicles := make([]contract.AllowedVehicle, 0, len(addrs))
 	for _, addr := range addrs {
-		vehicles = append(vehicles, contract.AllowedVehicle{Addr: addr, ControllerUserIDs: []uint{driverTestUser}})
+		vehicles = append(vehicles, contract.AllowedVehicle{
+			Addr: addr, ControllerUserIDs: []uint{driverTestUser},
+			DeadManSwitchOption: string(domain.DeadManSwitchStopHorn), Rp1Function: 3,
+		})
 	}
 	f := &driverFixture{t: t, station: &speedRecordingStation{}, hub: &stubHub{}}
 	cfg.Station = f.station
@@ -156,6 +161,39 @@ func TestLocoStopsWhenItsDriverLeaves(t *testing.T) {
 		f.drive(b, 10, 40)
 		f.r.ReleaseHandsetSession(a.SessionID)
 		f.wantMoving(10, "handset b drives it")
+	})
+}
+
+// LAN_LOGOFF and Q are a normal sign-off: the train stops, the horn stays quiet.
+func TestSignOffStopsWithoutTheDeadManHorn(t *testing.T) {
+	a, b := handsetActor("z21:10.0.0.8:40001"), handsetActor("withrottle:b")
+	for _, name := range []string{"last holder", "held by another handset too"} {
+		t.Run(name, func(t *testing.T) {
+			f := newDriverFixture(t, Config{}, 10)
+			if name != "last holder" {
+				f.drive(b, 10, 20)
+			}
+			f.drive(a, 10, 40)
+			f.r.ReleaseHandsetSession(a.SessionID)
+			f.wantStopped(10, "its driver signed off")
+			time.Sleep(50 * time.Millisecond) // the horn would sound from a goroutine
+			if fns := f.station.functions(); len(fns) != 0 {
+				t.Fatalf("functions sent on sign-off: %v", fns)
+			}
+		})
+	}
+
+	t.Run("a silent handset does sound it", func(t *testing.T) {
+		f := newDriverFixture(t, Config{}, 10)
+		f.drive(a, 10, 40)
+		f.silence("z21:10.0.0.8:40001", 10)
+		deadline := time.Now().Add(2 * time.Second)
+		for len(f.station.functions()) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("no dead-man horn")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	})
 }
 

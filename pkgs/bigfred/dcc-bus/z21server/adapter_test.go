@@ -22,7 +22,7 @@ func (s *stubInboundDrive) AuthorizeDrive(uint, uint16, remotes.DriveScope) bool
 	return s.authorized
 }
 
-func (s *stubInboundDrive) CollectHandsetDriveTargets(context.Context, uint, []uint16, remotes.DriveScope) []uint16 {
+func (s *stubInboundDrive) CollectHandsetDriveTargets(context.Context, remotes.HandsetSession, []uint16, remotes.DriveScope) []uint16 {
 	return nil
 }
 

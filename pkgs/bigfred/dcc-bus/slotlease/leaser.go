@@ -84,6 +84,8 @@ type SlotStation interface {
 type LocoStore interface {
 	Snapshot(addr uint16) contract.LocoStateWire
 	SetSpeedPreservingUser(addr uint16, speed uint8, forward bool, source string) contract.LocoStateWire
+	// DrivenBy returns the session that set the last speed, "" when unknown.
+	DrivenBy(addr uint16) string
 }
 
 // SpeedWriter issues stop/e-stop commands before slot release.
@@ -208,7 +210,9 @@ func (l *Leaser) Reserve(userID uint, session string, source string, addr uint16
 		l.metrics.RecordBudgetExceeded()
 		return 0, ErrBigFredSlotBudgetExceeded
 	}
-	if l.perUser[userID] >= l.maxPerUser {
+	// A drive command on a loco this session already holds adds nothing, so
+	// the cap does not apply to it.
+	if !l.holdsLocked(session, addr) && l.perUser[userID] >= l.maxPerUser {
 		evictAddr, ok := l.oldestEvictableAddrLocked(userID, addr)
 		if !ok {
 			l.mu.Unlock()
@@ -432,9 +436,30 @@ func (l *Leaser) Touch(userID uint, session string, addr uint16) {
 	}
 }
 
+// Holds reports whether session holds a lease on addr.
+func (l *Leaser) Holds(session string, addr uint16) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.holdsLocked(session, addr)
+}
+
+func (l *Leaser) holdsLocked(session string, addr uint16) bool {
+	le, ok := l.leases[addr]
+	if !ok {
+		return false
+	}
+	for k := range le.holders {
+		if k.Session == session {
+			return true
+		}
+	}
+	return false
+}
+
 // ReleaseSession drops every holder for session and releases empty leases.
+// Locos it drove that others still hold are stopped.
 func (l *Leaser) ReleaseSession(session string) {
-	var toRelease []uint16
+	var toRelease, stillHeld []uint16
 	l.mu.Lock()
 	for addr, le := range l.leases {
 		var remove []holderKey
@@ -446,6 +471,7 @@ func (l *Leaser) ReleaseSession(session string) {
 		for _, k := range remove {
 			last := l.removeHolderLocked(le, k)
 			if !last {
+				stillHeld = append(stillHeld, addr)
 				continue
 			}
 			if le.acquiring {
@@ -459,9 +485,44 @@ func (l *Leaser) ReleaseSession(session string) {
 	}
 	l.notifyDiagLocked()
 	l.mu.Unlock()
+	for _, addr := range stillHeld {
+		l.stopIfDriver(session, addr)
+	}
 	for _, addr := range toRelease {
 		l.stopAndRelease(addr, ReleaseSessionClose)
 	}
+}
+
+// stopIfDriver stops addr when session, which just let go of it, was driving it.
+// The remaining holders did not set its speed, so it would run on with nobody at
+// the throttle. No dead-man horn: this is also how an app signs off normally.
+func (l *Leaser) stopIfDriver(session string, addr uint16) {
+	if l.store == nil || l.store.DrivenBy(addr) != session || l.store.Snapshot(addr).Speed == 0 {
+		return
+	}
+	if err := l.emergencyStop(addr); err != nil {
+		_ = l.emergencyStop(addr)
+	}
+}
+
+// emergencyStop sends the DCC emergency stop and fans the new state out.
+func (l *Leaser) emergencyStop(addr uint16) error {
+	forward := true
+	if l.store != nil {
+		forward = l.store.Snapshot(addr).Forward
+	}
+	var err error
+	if l.writer != nil {
+		err = l.writer.SetSpeed(addr, 0, forward, true)
+		if stderrors.Is(err, commandstation.ErrSpeedSuperseded) {
+			err = nil
+		}
+	}
+	if l.store != nil && l.hub != nil {
+		snap := l.store.SetSpeedPreservingUser(addr, 0, forward, "slot_release")
+		l.hub.BroadcastLocoState(context.Background(), snap)
+	}
+	return err
 }
 
 // SweepIdle e-stop-then-releases remote-only leases past idleTimeout.
@@ -840,6 +901,7 @@ func (l *Leaser) deselect(userID uint, session string, addr uint16, reason Relea
 	}
 	l.notifyDiagLocked()
 	l.mu.Unlock()
+	l.stopIfDriver(session, addr)
 }
 
 // SweepDeferred releases leases whose deferred-release (switcher grace)
@@ -957,23 +1019,11 @@ func (l *Leaser) stopAndRelease(addr uint16, reason ReleaseReason) {
 		return
 	}
 	l.metrics.RecordReleaseEstop()
-	ctx := context.Background()
-	forward := true
-	if l.store != nil {
-		forward = l.store.Snapshot(addr).Forward
-	}
-	if l.writer != nil {
-		err := l.writer.SetSpeed(addr, 0, forward, true)
-		if err != nil && !stderrors.Is(err, commandstation.ErrSpeedSuperseded) {
-			select {
-			case <-time.After(l.releaseGrace):
-			case <-l.stop:
-			}
+	if err := l.emergencyStop(addr); err != nil {
+		select {
+		case <-time.After(l.releaseGrace):
+		case <-l.stop:
 		}
-	}
-	if l.store != nil && l.hub != nil {
-		snap := l.store.SetSpeedPreservingUser(addr, 0, forward, "slot_release")
-		l.hub.BroadcastLocoState(ctx, snap)
 	}
 	if l.releaseAbortedByReuse(addr) {
 		return

@@ -91,7 +91,7 @@ func (r *Router) applyMemberSetSpeed(
 		"forward": forward,
 	}).Debug("dcc-bus command station SetSpeed ok")
 
-	snap := r.store.SetSpeed(addr, contract.UISpeedFromWire(service.WireSpeedFromPayload(speed, emergency)), forward, actor.UserID, source)
+	snap := r.store.Drive(addr, contract.UISpeedFromWire(service.WireSpeedFromPayload(speed, emergency)), forward, actor.UserID, actor.SessionID, source)
 	r.broadcastLocoState(ctx, snap, originClientKey)
 	return nil
 }

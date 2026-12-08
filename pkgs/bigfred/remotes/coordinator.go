@@ -593,7 +593,7 @@ func (c *Coordinator) brakeHandsetLocos(ctx context.Context, client *inbound.Cli
 		AllowAllVehicles: p.AllowAllVehicles,
 	}
 	session := HandsetSession{ClientKey: client.Key, UserID: p.UserID}
-	addrs := c.cfg.Drive.CollectHandsetDriveTargets(ctx, p.UserID, client.SubscribedLocos, scope)
+	addrs := c.cfg.Drive.CollectHandsetDriveTargets(ctx, session, client.SubscribedLocos, scope)
 	if len(addrs) == 0 {
 		return
 	}
@@ -616,7 +616,7 @@ func (c *Coordinator) estopHandsetLocos(ctx context.Context, client *inbound.Cli
 		AllowAllVehicles: p.AllowAllVehicles,
 	}
 	session := HandsetSession{ClientKey: client.Key, UserID: p.UserID}
-	addrs := c.cfg.Drive.CollectHandsetDriveTargets(ctx, p.UserID, client.SubscribedLocos, scope)
+	addrs := c.cfg.Drive.CollectHandsetDriveTargets(ctx, session, client.SubscribedLocos, scope)
 	for _, addr := range addrs {
 		c.cfg.Drive.ApplyHandsetPilotEStop(ctx, session, addr)
 	}

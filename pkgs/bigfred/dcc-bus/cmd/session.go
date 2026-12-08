@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sirupsen/logrus"
 
@@ -14,7 +15,7 @@ func (r *Router) HandleSessionClose(ctx context.Context, actor Actor, reason str
 		r.leaser.ReleaseSession(actor.SessionID)
 	}
 	if r.isLastSessionForUser(actor) {
-		addrs := r.collectDriveTargetsForUser(ctx, actor.UserID, actor.ClosingSubscribedAddrs)
+		addrs := r.notDrivenByOthers(actor.SessionID, r.collectDriveTargetsForUser(actor.UserID, actor.ClosingSubscribedAddrs))
 		r.log.WithFields(logrus.Fields{
 			"sessionId": actor.SessionID,
 			"userId":    actor.UserID,
@@ -25,7 +26,7 @@ func (r *Router) HandleSessionClose(ctx context.Context, actor Actor, reason str
 		return
 	}
 	if reason == errors.WsCodeSessionDeadman {
-		addrs := r.collectSessionAddrs(actor.SessionID)
+		addrs := r.notDrivenByOthers(actor.SessionID, r.collectSessionAddrs(actor.SessionID))
 		r.applyEmergencyStop(ctx, actor.UserID, actor.SessionID, addrs, reason, true)
 	}
 }
@@ -57,7 +58,15 @@ func (r *Router) collectSessionAddrs(sessionID string) []uint16 {
 	return nil
 }
 
-func (r *Router) collectDriveTargetsForUser(ctx context.Context, userID uint, extraAddrs []uint16) []uint16 {
+// notDrivenByOthers drops the locos another live session drives: the end of a
+// browser tab does not stop a train that a handset of the same user runs.
+func (r *Router) notDrivenByOthers(sessionID string, addrs []uint16) []uint16 {
+	return slices.DeleteFunc(addrs, func(addr uint16) bool { return r.drivenByOther(sessionID, addr) })
+}
+
+// collectDriveTargetsForUser lists every loco the user drives or watches. Radio
+// stop relies on it being complete.
+func (r *Router) collectDriveTargetsForUser(userID uint, extraAddrs []uint16) []uint16 {
 	seen := make(map[uint16]struct{}, 8)
 	add := func(out *[]uint16, addr uint16) {
 		if _, ok := seen[addr]; ok {

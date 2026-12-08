@@ -12,49 +12,47 @@ import (
 )
 
 // CollectHandsetDriveTargets returns locomotive addresses that should be
-// emergency-stopped when a handset goes idle.
+// emergency-stopped when a handset goes idle: what it subscribed to and the
+// user's moving locos in its scope, except those another live session drives.
 func (r *Router) CollectHandsetDriveTargets(
 	ctx context.Context,
-	userID uint,
+	session remotes.HandsetSession,
 	subscribed []uint16,
 	scope remotes.DriveScope,
 ) []uint16 {
-	return r.collectHandsetDriveTargets(ctx, userID, subscribed, scope.AllowedAddrs, scope.AllowAllVehicles)
-}
-
-func (r *Router) collectHandsetDriveTargets(
-	ctx context.Context,
-	userID uint,
-	subscribed []uint16,
-	allowed []uint16,
-	allowAll bool,
-) []uint16 {
+	sessionID := remotes.HandsetSessionID(session.ClientKey)
 	seen := make(map[uint16]struct{}, 8)
-	add := func(out *[]uint16, addr uint16) {
+	var addrs []uint16
+	add := func(addr uint16) {
 		if _, ok := seen[addr]; ok {
 			return
 		}
 		seen[addr] = struct{}{}
-		*out = append(*out, addr)
-	}
-	var addrs []uint16
-	for _, addr := range subscribed {
-		add(&addrs, addr)
-	}
-	if allowAll {
-		for _, addr := range r.roster.AllowedAddrs() {
-			if r.isHandsetControlledLoco(ctx, userID, addr) {
-				add(&addrs, addr)
-			}
+		if !r.drivenByOther(sessionID, addr) {
+			addrs = append(addrs, addr)
 		}
-		return addrs
 	}
-	for _, addr := range allowed {
-		if r.isHandsetControlledLoco(ctx, userID, addr) {
-			add(&addrs, addr)
+	for _, addr := range subscribed {
+		add(addr)
+	}
+	inScope := scope.AllowedAddrs
+	if scope.AllowAllVehicles {
+		inScope = r.roster.AllowedAddrs()
+	}
+	for _, addr := range inScope {
+		if r.isHandsetControlledLoco(ctx, session.UserID, addr) {
+			add(addr)
 		}
 	}
 	return addrs
+}
+
+// drivenByOther reports whether a session other than sessionID drives addr and
+// still holds it. An unknown driver, or one that is gone, counts as nobody, so
+// the caller stops the loco.
+func (r *Router) drivenByOther(sessionID string, addr uint16) bool {
+	driver := r.store.DrivenBy(addr)
+	return driver != "" && driver != sessionID && r.leaser != nil && r.leaser.Holds(driver, addr)
 }
 
 func (r *Router) isHandsetControlledLoco(_ context.Context, userID uint, addr uint16) bool {
@@ -70,7 +68,7 @@ func (r *Router) isHandsetControlledLoco(_ context.Context, userID uint, addr ui
 
 // ApplyHandsetIdleBrake emergency-stops moving locos under one handset.
 func (r *Router) ApplyHandsetIdleBrake(ctx context.Context, session remotes.HandsetSession, subscribed []uint16, scope remotes.DriveScope) {
-	addrs := r.collectHandsetDriveTargets(ctx, session.UserID, subscribed, scope.AllowedAddrs, scope.AllowAllVehicles)
+	addrs := r.CollectHandsetDriveTargets(ctx, session, subscribed, scope)
 	if len(addrs) == 0 {
 		return
 	}

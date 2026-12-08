@@ -561,7 +561,7 @@ type recordingDrive struct {
 }
 
 func (d *recordingDrive) AuthorizeDrive(uint, uint16, DriveScope) bool { return true }
-func (d *recordingDrive) CollectHandsetDriveTargets(_ context.Context, _ uint, subscribed []uint16, _ DriveScope) []uint16 {
+func (d *recordingDrive) CollectHandsetDriveTargets(_ context.Context, _ HandsetSession, subscribed []uint16, _ DriveScope) []uint16 {
 	return subscribed
 }
 func (d *recordingDrive) ApplyHandsetIdleBrake(context.Context, HandsetSession, []uint16, DriveScope) {

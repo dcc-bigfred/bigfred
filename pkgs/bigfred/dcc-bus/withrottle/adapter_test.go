@@ -18,7 +18,7 @@ import (
 type acquireOrderDrive struct{}
 
 func (acquireOrderDrive) AuthorizeDrive(uint, uint16, remotes.DriveScope) bool { return true }
-func (acquireOrderDrive) CollectHandsetDriveTargets(context.Context, uint, []uint16, remotes.DriveScope) []uint16 {
+func (acquireOrderDrive) CollectHandsetDriveTargets(context.Context, remotes.HandsetSession, []uint16, remotes.DriveScope) []uint16 {
 	return nil
 }
 func (acquireOrderDrive) ApplyHandsetIdleBrake(context.Context, remotes.HandsetSession, []uint16, remotes.DriveScope) {

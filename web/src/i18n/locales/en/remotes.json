@@ -1,15 +1,10 @@
 {
   "title": "Handsets",
-  "subtitle": "Pair an external handset with BigFred",
+  "subtitle": "Your handsets on this layout",
   "alerts": {
     "noServer": "No command station on this layout has a handset server enabled. Ask an admin to turn one on under",
-    "commandStationLink": "Command stations"
-  },
-  "sections": {
-    "status": "Status",
-    "scope": "Vehicle scope",
-    "clients": "Connected handsets",
-    "protocol": "Handset type"
+    "commandStationLink": "Command stations",
+    "notLive": "No connection to the server. The list does not update."
   },
   "fields": {
     "commandStation": "Command station",
@@ -21,37 +16,73 @@
   },
   "protocol": {
     "z21": "ROCO Z21 (Multimaus)",
-    "withrottle": "WiFred",
-    "pendingBadge": "Pending"
+    "withrottle": "LongFred, WiFred, Engine Driver"
   },
-  "status": {
-    "paired": "Paired",
-    "notPaired": "Not paired",
-    "clientKey": "Handset: {{key}}",
-    "pairedAt": "Paired at {{time}}",
-    "lastSeenAt": "Last seen {{time}}",
-    "keepaliveHint": "After {{seconds}} seconds of the handset not communicating with BigFred, consists are braked"
-  },
-  "clients": {
-    "empty": "No active handset connections.",
-    "pairedYes": "Paired",
-    "pairedNo": "Unpaired",
+  "state": {
+    "online": "Online",
+    "offline": "Offline",
     "idleBraked": "Braked (idle)",
-    "sessionExpires": "Session expires {{time}}",
-    "columns": {
-      "protocol": "Type",
-      "endpoint": "IP:port",
-      "paired": "Pairing",
-      "user": "User",
-      "lastSeen": "Last seen",
-      "connected": "Connected for",
-      "status": "Status",
-      "actions": "Actions"
-    }
+    "unpaired": "Not paired"
+  },
+  "list": {
+    "empty": "You have no paired handsets on this command station.",
+    "lastSeen": "last seen {{age}}",
+    "vehicles": "Vehicles with addresses: {{addresses}}"
+  },
+  "report": {
+    "age": "Reported by the handset {{age}}"
+  },
+  "ping": {
+    "lost": "no answer"
+  },
+  "charge": {
+    "idle": "not charging",
+    "pre": "pre-charging",
+    "fast": "charging",
+    "done": "full"
+  },
+  "roaming": {
+    "unsupported": "not supported by the handset",
+    "off": "not offered by the AP",
+    "on": "in use"
+  },
+  "details": {
+    "protocol": "Type",
+    "clientKey": "Identifier",
+    "hostname": "Hostname",
+    "firmware": "Firmware",
+    "charge": "Charging",
+    "ssid": "Wi-Fi network",
+    "accessPoint": "Access point",
+    "onChannel": "{{ap}}, channel {{channel}}",
+    "roaming": "Fast roaming",
+    "address": "IP address",
+    "dhcp": "DHCP",
+    "static": "static",
+    "gateway": "Gateway",
+    "pairedAt": "Paired",
+    "expiresAt": "Session expires",
+    "brake": "Dead-man",
+    "brakeSecs": "brakes after {{seconds}} s without contact"
+  },
+  "add": {
+    "title": "Add a handset",
+    "longfredHint": "A LongFred with a saved login and PIN adds itself when it connects to BigFred. Other handsets, and a LongFred without an account, need a code.",
+    "unpairFirst": "A handset other than a LongFred that is already on the list has to be unpaired first."
+  },
+  "scope": {
+    "title": "Vehicles of {{name}}"
+  },
+  "unpair": {
+    "title": "Unpair {{name}}?",
+    "locosStop": "Moving locomotives driven by this handset make an emergency stop.",
+    "mayReturn": "A handset with a saved login and PIN may pair again.",
+    "needsCode": "To use it again you will have to enter a new code.",
+    "blockHint": "To keep the owner out for good, deactivate the account."
   },
   "pending": {
-    "title": "Pairing code",
     "expires": "Pairing code expires in {{seconds}} s",
+    "expired": "The code has expired. Cancel the pairing and make a new one.",
     "z21": {
       "or": "or"
     }
@@ -61,13 +92,36 @@
       "instructions": "Enter the code via function keys on the numeric keypad, or set CV3 and CV4 in programming mode on any locomotive. Values are not written to the real vehicle — pairing only."
     },
     "withrottle": {
-      "instructions": "Select the “Pair with BigFred” locomotive (address 3) from the loco list and press function keys F0–F9 for each digit (e.g. 1 2 2 1 4 5) to enter the pairing code on the temporary locomotive, or\n• Set your device name to the six-digit code without spaces."
+      "instructions": "LongFred without an account: choose “Pair” in the Server menu and enter the code.\n\nOther handsets: Select the “Pair with BigFred” locomotive (address 3) from the loco list and press function keys F0–F9 for each digit (e.g. 1 2 2 1 4 5) to enter the pairing code on the temporary locomotive, or\n• Set your device name to the six-digit code without spaces."
+    }
+  },
+  "admin": {
+    "title": "Handsets on the layout",
+    "subtitle": "All paired and connected handsets",
+    "filter": "Filter: owner, name, IP…",
+    "empty": "There are no handsets on this layout.",
+    "noMatch": "No handset matches the filter.",
+    "now": "now",
+    "details": "Details",
+    "columns": {
+      "owner": "Owner",
+      "handset": "Handset",
+      "station": "Command station",
+      "state": "State",
+      "signal": "Signal",
+      "battery": "Battery",
+      "ping": "Ping",
+      "ip": "IP address",
+      "lastSeen": "Last seen"
     }
   },
   "actions": {
+    "add": "Add a handset",
+    "showCode": "Show the pairing code",
     "generatePairing": "Generate pairing code",
     "cancelPairing": "Cancel pairing",
-    "removePairedHandset": "Remove paired handset",
-    "unpair": "Disconnect handset"
+    "editScope": "Change vehicles",
+    "unpair": "Unpair",
+    "disconnect": "Disconnect"
   }
 }

@@ -18,7 +18,7 @@ import (
 type acquireOrderDrive struct{}
 
 func (acquireOrderDrive) AuthorizeDrive(uint, uint16, remotes.DriveScope) bool { return true }
-func (acquireOrderDrive) CollectHandsetDriveTargets(context.Context, uint, []uint16, remotes.DriveScope) []uint16 {
+func (acquireOrderDrive) CollectHandsetDriveTargets(context.Context, remotes.HandsetSession, []uint16, remotes.DriveScope) []uint16 {
 	return nil
 }
 func (acquireOrderDrive) ApplyHandsetIdleBrake(context.Context, remotes.HandsetSession, []uint16, remotes.DriveScope) {
@@ -160,7 +160,8 @@ func TestHandleActionUnauthorizedSendsHM(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
-	client := srv.registry.TouchByDeviceId("deny-test", serverConn, time.Now().UTC())
+	client := srv.registry.TouchByDeviceId("deny-test", serverConn.RemoteAddr(), time.Now().UTC())
+	srv.registry.SetConn(client.Key, serverConn)
 	srv.registry.SetPaired(client.Key, &contract.RemoteSessionWire{
 		ClientKey:        client.Key,
 		UserID:           7,
@@ -268,7 +269,8 @@ func TestSendLocoErrorTruncatesPayload(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
-	client := srv.registry.TouchByDeviceId("hm-trunc", serverConn, time.Now().UTC())
+	client := srv.registry.TouchByDeviceId("hm-trunc", serverConn.RemoteAddr(), time.Now().UTC())
+	srv.registry.SetConn(client.Key, serverConn)
 	resp := NewResponder(srv, client, '0')
 	detail := strings.Repeat("e", 80)
 	done := make(chan error, 1)
@@ -302,7 +304,8 @@ func TestSendLocoErrorSkipsEmpty(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
 	defer clientConn.Close()
 	defer serverConn.Close()
-	client := srv.registry.TouchByDeviceId("hm-empty", serverConn, time.Now().UTC())
+	client := srv.registry.TouchByDeviceId("hm-empty", serverConn.RemoteAddr(), time.Now().UTC())
+	srv.registry.SetConn(client.Key, serverConn)
 	resp := NewResponder(srv, client, '0')
 	if err := resp.SendLocoError(context.Background(), 3, "", ""); err != nil {
 		t.Fatal(err)

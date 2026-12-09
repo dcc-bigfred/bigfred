@@ -35,7 +35,7 @@ type CommandResult struct {
 // HandsetDrivePort covers handset-specific safety and authorization.
 type HandsetDrivePort interface {
 	AuthorizeDrive(userID uint, addr uint16, scope DriveScope) bool
-	CollectHandsetDriveTargets(ctx context.Context, userID uint, subscribed []uint16, scope DriveScope) []uint16
+	CollectHandsetDriveTargets(ctx context.Context, session HandsetSession, subscribed []uint16, scope DriveScope) []uint16
 	ApplyHandsetIdleBrake(ctx context.Context, session HandsetSession, subscribed []uint16, scope DriveScope)
 	ApplyHandsetPilotEStop(ctx context.Context, session HandsetSession, addr uint16)
 	TriggerLayoutRadioStop(ctx context.Context, userID uint, source string) error

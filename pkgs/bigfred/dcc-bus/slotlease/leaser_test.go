@@ -88,6 +88,8 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{snaps: make(map[uint16]contract.LocoStateWire)}
 }
 
+func (s *fakeStore) DrivenBy(uint16) string { return "" }
+
 func (s *fakeStore) Snapshot(addr uint16) contract.LocoStateWire {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -679,5 +681,23 @@ func TestForceRelease_unknownAddr(t *testing.T) {
 	l := newTestLeaser(&fakeStation{}, 8, 80)
 	if l.ForceRelease(99) {
 		t.Fatal("ForceRelease on missing addr should return false")
+	}
+}
+
+// Every drive command reserves the loco again. At the cap that must not evict
+// another loco of the same user.
+func TestReserveAgainAtCapEvictsNothing(t *testing.T) {
+	l := New(&fakeStation{}, &fakeWriter{}, newFakeStore(), nil, nil, Config{MaxPerUser: 2})
+	for _, addr := range []uint16{1, 2} {
+		if _, err := l.Reserve(7, "remote:a", "withrottle", addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evicted, err := l.Reserve(7, "remote:a", "withrottle", 2)
+	if err != nil || evicted != 0 {
+		t.Fatalf("re-reserve at the cap: evicted=%d err=%v, want nothing", evicted, err)
+	}
+	if evicted, err = l.Reserve(7, "remote:a", "withrottle", 3); err != nil || evicted != 1 {
+		t.Fatalf("new loco at the cap: evicted=%d err=%v, want the oldest (1)", evicted, err)
 	}
 }

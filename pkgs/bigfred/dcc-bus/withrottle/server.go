@@ -135,13 +135,6 @@ func New(cfg Config) (*Server, error) {
 	s.pairing = NewPairingHandler(cfg.Store, cfg.LayoutID, cfg.CommandStationID, s.registry,
 		func(ctx context.Context, key string, active *contract.RemoteSessionWire) {
 			s.onPaired(ctx, key, active)
-		},
-		func(ctx context.Context, evictedClientKey string) {
-			if s.coordinator != nil {
-				s.coordinator.Evict(ctx, evictedClientKey)
-			} else {
-				s.registry.Remove(evictedClientKey)
-			}
 		})
 	if cfg.Drive != nil {
 		s.adapter = NewAdapter(s, cfg.Drive)
@@ -274,6 +267,9 @@ func (s *Server) writeLine(key, line string) error {
 
 func (s *Server) onPaired(ctx context.Context, clientKey string, active *contract.RemoteSessionWire) {
 	s.clearVirtualLoco(clientKey)
+	// The locos stopped with the previous session. A direction command must not
+	// bring their speed back.
+	s.registry.wire.ForgetSpeeds(clientKey)
 	if s.registry.sentinelAcquired(clientKey) {
 		throttleID := s.registry.sentinelThrottleID(clientKey)
 		for _, line := range buildSentinelReleaseLines(throttleID, s.cfg.PairingAddr) {
@@ -287,8 +283,28 @@ func (s *Server) onPaired(ctx context.Context, clientKey string, active *contrac
 	if active != nil {
 		_ = s.writeLine(clientKey, fmt.Sprintf("HmPaired as %d", active.UserID))
 	}
+	s.describeSession(ctx, clientKey)
 	if s.coordinator != nil {
-		s.coordinator.PublishSnapshotThrottled(ctx)
+		_ = s.coordinator.PublishSnapshot(ctx)
+	}
+}
+
+// describeSession stores the name and address the paired handset connected with,
+// so the handset lists can show them while it is offline.
+func (s *Server) describeSession(ctx context.Context, clientKey string) {
+	if s.cfg.Store == nil {
+		return
+	}
+	name := s.registry.deviceName(clientKey)
+	if contract.ValidWithrottleCode(contract.NormalizeWithrottleDeviceName(name)) {
+		name = "" // a pairing code typed as the device name
+	}
+	ip := ""
+	if c, ok := s.registry.Get(clientKey); ok && c.Addr.IP != nil {
+		ip = c.Addr.IP.String()
+	}
+	if err := s.cfg.Store.DescribeSession(ctx, s.cfg.LayoutID, s.cfg.CommandStationID, clientKey, name, ip); err != nil {
+		s.log.WithError(err).WithField("client", clientKey).Debug("withrottle describe session")
 	}
 }
 
@@ -298,27 +314,46 @@ func (s *Server) clearVirtualLoco(clientKey string) {
 	}
 }
 
-func (s *Server) syncPaired(ctx context.Context, client *Client) {
-	s.syncPairedByKey(ctx, client.Key)
-}
-
-func (s *Server) syncPairedByKey(ctx context.Context, key string) {
+// loadSession mirrors the Redis session of key into the registry and returns it
+// with the one it replaced. A failed read keeps what the registry has.
+func (s *Server) loadSession(ctx context.Context, key string) (prev, active *contract.RemoteSessionWire) {
+	prev, _ = s.registry.Session(key)
 	if s.cfg.Store == nil {
 		s.registry.SetPaired(key, nil)
+		return prev, nil
+	}
+	stored, ok, err := s.cfg.Store.GetActiveByClientKey(ctx, s.cfg.LayoutID, s.cfg.CommandStationID, key)
+	if err != nil {
+		s.log.WithError(err).WithField("client", key).Debug("withrottle load session")
+		return prev, prev
+	}
+	if ok {
+		active = &stored
+	}
+	s.registry.SetPaired(key, active)
+	return prev, active
+}
+
+// syncPairedByKey applies a session change made elsewhere (registration over
+// HTTP, unpair or scope in the web UI) to a connected handset and tells it.
+func (s *Server) syncPairedByKey(ctx context.Context, key string) {
+	if _, connected := s.registry.Get(key); !connected {
 		return
 	}
-	active, ok, err := s.cfg.Store.GetActiveByClientKey(ctx, s.cfg.LayoutID, s.cfg.CommandStationID, key)
-	if err != nil || !ok {
-		s.registry.SetPaired(key, nil)
-		prev, had := s.registry.Session(key)
-		if had && prev != nil {
+	prev, active := s.loadSession(ctx, key)
+	switch {
+	case active == nil:
+		if prev != nil {
 			s.emitRosterUpdate(key)
 		}
-		return
-	}
-	prev, had := s.registry.Session(key)
-	s.registry.SetPaired(key, &active)
-	if had && prev != nil && scopeChanged(prev, &active) {
+	case prev == nil:
+		s.onPaired(ctx, key, active)
+	case prev.PairedAt != active.PairedAt: // paired again, maybe by another user
+		if s.coordinator != nil {
+			s.coordinator.ReleaseLocos(key)
+		}
+		s.onPaired(ctx, key, active)
+	case scopeChanged(prev, active):
 		s.emitRosterUpdate(key)
 	}
 }

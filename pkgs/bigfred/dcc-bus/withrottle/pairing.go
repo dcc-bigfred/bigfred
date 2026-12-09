@@ -16,18 +16,16 @@ type PairingHandler struct {
 	commandStationID uint
 	registry         *Registry
 	onPaired         func(ctx context.Context, key string, active *contract.RemoteSessionWire)
-	onEvictedClient  func(ctx context.Context, clientKey string)
 }
 
 // NewPairingHandler returns a handler for WiThrottle pairing entry paths.
-func NewPairingHandler(store *remotepairing.Store, layoutID, commandStationID uint, registry *Registry, onPaired func(ctx context.Context, key string, active *contract.RemoteSessionWire), onEvictedClient func(ctx context.Context, clientKey string)) *PairingHandler {
+func NewPairingHandler(store *remotepairing.Store, layoutID, commandStationID uint, registry *Registry, onPaired func(ctx context.Context, key string, active *contract.RemoteSessionWire)) *PairingHandler {
 	return &PairingHandler{
 		store:            store,
 		layoutID:         layoutID,
 		commandStationID: commandStationID,
 		registry:         registry,
 		onPaired:         onPaired,
-		onEvictedClient:  onEvictedClient,
 	}
 }
 
@@ -56,13 +54,10 @@ func (h *PairingHandler) HandleFn(ctx context.Context, client *Client, fn int) (
 }
 
 func (h *PairingHandler) completePairing(ctx context.Context, client *Client, code string) (bool, *contract.RemoteSessionWire) {
-	active, ok, evicted, err := h.store.PairViaWithrottleCode(ctx, h.layoutID, h.commandStationID, code, client.Key, contract.NowMS())
+	active, ok, err := h.store.PairViaWithrottleCode(ctx, h.layoutID, h.commandStationID, code, client.Key, contract.NowMS())
 	if err != nil || !ok {
 		h.registry.ClearPairingBuffer(client.Key)
 		return true, nil
-	}
-	if evicted != "" && h.onEvictedClient != nil && evicted != client.Key {
-		h.onEvictedClient(ctx, evicted)
 	}
 	h.registry.SetPaired(client.Key, &active)
 	if h.onPaired != nil {

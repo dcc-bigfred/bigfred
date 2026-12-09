@@ -12,6 +12,9 @@ import (
 	"github.com/sirupsen/logrus"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
+
+	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/contract"
+	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/remotepairing"
 )
 
 // ProberConfig tunes the ICMP probe and Redis target-refresh loops.
@@ -27,6 +30,7 @@ type ProberConfig struct {
 // Prober periodically ICMP-pings handset IPs from Redis snapshots.
 type Prober struct {
 	cfg   ProberConfig
+	store *remotepairing.Store
 	conn  *icmp.PacketConn
 	ident int
 	seq   uint16
@@ -55,6 +59,7 @@ func NewProber(cfg ProberConfig) (*Prober, error) {
 	}
 	return &Prober{
 		cfg:   cfg,
+		store: remotepairing.NewStore(cfg.Redis),
 		conn:  conn,
 		ident: os.Getpid() & 0xffff,
 	}, nil
@@ -113,6 +118,7 @@ func (p *Prober) probeRound(ctx context.Context) {
 		}
 		p.cfg.Metrics.RecordProbe(t)
 		rtt, err := p.ping(ctx, t.IP)
+		p.publish(ctx, t, rtt)
 		if err != nil {
 			p.cfg.Log.WithError(err).WithFields(logrus.Fields{
 				"ip":       t.IP.String(),
@@ -130,6 +136,20 @@ func (p *Prober) probeRound(ctx context.Context) {
 			"rtt_ms":   float64(rtt.Microseconds()) / 1000,
 		}).Debug("icmp probe ok")
 	}
+}
+
+// publish stores the result for the handset lists and tells loco-server. rtt is 0
+// when there was no answer.
+func (p *Prober) publish(ctx context.Context, t ProbeTarget, rtt time.Duration) {
+	if err := p.store.SavePing(ctx, t.IP.String(), rtt, p.cfg.PingInterval); err != nil {
+		p.cfg.Log.WithError(err).WithField("ip", t.IP.String()).Debug("store icmp result")
+		return
+	}
+	event, err := contract.BuildEventPayload(contract.RemoteHandsetChangedEvent, "", nil)
+	if err != nil {
+		return
+	}
+	p.cfg.Redis.Publish(ctx, contract.DccBusEventChannel(t.LayoutID, t.CommandStationID), event)
 }
 
 func (p *Prober) ping(ctx context.Context, ip net.IP) (time.Duration, error) {

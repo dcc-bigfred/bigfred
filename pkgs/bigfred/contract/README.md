@@ -15,6 +15,8 @@ and wire-format bytes from primitive Go values.
 | [`allowedvehicles.go`](allowedvehicles.go) | Layout roster keys, snapshot types (`AllowedVehicles`, `DefinedTrains`, …), `Marshal` / `Unmarshal*`, and payload builders. |
 | [`trains.go`](trains.go) | Train driving helpers (`LeadingMember`, `CanDrive`, `EffectiveMemberSpeed`, `MaxSpeedForSpeedSteps`, `TrainSetSpeedWire`). |
 | [`locostate.go`](locostate.go) | Per-loco state key (`loco:state`), `LocoStateWire`, and `BuildLocoStatePayload`. |
+| [`remote.go`](remote.go), [`remotepairing.go`](remotepairing.go) | Handset sessions, pending codes, presence snapshot and the session-sync channel. |
+| [`handset.go`](handset.go) | What a handset reports, ICMP results, and `remote.handset.changed`. See [docs/handsets.md](../../../docs/handsets.md). |
 | [`dccbus.go`](dccbus.go) | Command/event channels, port-pool hash, `EnvelopeWire`, command intents (`LocoSetSpeedWire`, `LocoSetFunctionWire`), and envelope/port builders. |
 
 ## Key templates and builders

@@ -6,7 +6,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/contract"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/cmd"
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/domain"
 	svcerrors "github.com/dcc-bigfred/bigfred/pkgs/bigfred/server/errors"
@@ -15,14 +14,15 @@ import (
 
 // RemoteHandler exposes protocol-agnostic handset pairing REST endpoints.
 type RemoteHandler struct {
-	svc  *cmd.Remote
-	auth *cmd.Auth
+	svc   *cmd.Remote
+	auth  *cmd.Auth
+	audit cmd.AuditPublisher
 }
 
-// NewRemoteHandler returns a RemoteHandler. auth gates admin-only endpoints
-// (clients list) against the caller's effective role.
-func NewRemoteHandler(svc *cmd.Remote, auth *cmd.Auth) *RemoteHandler {
-	return &RemoteHandler{svc: svc, auth: auth}
+// NewRemoteHandler returns a RemoteHandler. auth gates the admin-only endpoints
+// against the caller's effective role.
+func NewRemoteHandler(svc *cmd.Remote, auth *cmd.Auth, audit cmd.AuditPublisher) *RemoteHandler {
+	return &RemoteHandler{svc: svc, auth: auth, audit: audit}
 }
 
 func (h *RemoteHandler) requireRemote(w http.ResponseWriter, r *http.Request) (uint, cmd.Identity, bool) {
@@ -77,13 +77,28 @@ func (h *RemoteHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(toRemoteStatusResponse(status))
+	_ = json.NewEncoder(w).Encode(protocol.ToRemoteStatus(status))
 }
 
-// ListClients handles GET …/remotes/clients. Admin-only: surfaces every
-// connected handset (IP, user login) on the command station.
-func (h *RemoteHandler) ListClients(w http.ResponseWriter, r *http.Request) {
+// ListHandsets handles GET /layouts/{id}/remotes/handsets. Admin-only: every
+// handset of the layout with its owner and address.
+func (h *RemoteHandler) ListHandsets(w http.ResponseWriter, r *http.Request) {
 	layoutID, _, ok := h.requireAdminRemote(w, r)
+	if !ok {
+		return
+	}
+	handsets, err := h.svc.ListLayoutHandsets(r.Context(), layoutID)
+	if err != nil {
+		writeRemoteError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(protocol.RemoteHandsets{Handsets: handsets})
+}
+
+// UnpairAny handles DELETE …/remotes/handsets?clientKey=. Admin-only.
+func (h *RemoteHandler) UnpairAny(w http.ResponseWriter, r *http.Request) {
+	layoutID, actor, ok := h.requireAdminRemote(w, r)
 	if !ok {
 		return
 	}
@@ -92,13 +107,16 @@ func (h *RemoteHandler) ListClients(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	snap, err := h.svc.ListClients(r.Context(), layoutID, csID)
+	removed, err := h.svc.UnpairAny(r.Context(), layoutID, csID, r.URL.Query().Get("clientKey"))
 	if err != nil {
 		writeRemoteError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(protocol.ToRemoteClientsResponse(snap))
+	if h.audit != nil {
+		_ = h.audit.Publish(r.Context(), layoutID, cmd.AuditActor{UserID: actor.User.ID, Login: actor.User.Login},
+			"audit_handset_unpaired", map[string]string{"handset": removed.ClientKey, "name": removed.Name, "owner": removed.UserLogin})
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type remotePairingRequest struct {
@@ -196,7 +214,7 @@ func (h *RemoteHandler) UpdateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(toRemoteStatusResponse(status))
+	_ = json.NewEncoder(w).Encode(protocol.ToRemoteStatus(status))
 }
 
 // Unpair handles DELETE …/remotes/session.
@@ -215,52 +233,6 @@ func (h *RemoteHandler) Unpair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func toRemoteStatusResponse(in cmd.RemoteStatus) protocol.RemoteStatus {
-	z21Enabled := false
-	available := make([]protocol.RemoteProtocolInfo, 0, len(in.AvailableProtocols))
-	for _, p := range in.AvailableProtocols {
-		available = append(available, protocol.RemoteProtocolInfo{
-			Protocol: p.Protocol,
-			Enabled:  p.Enabled,
-		})
-		if p.Protocol == contract.RemoteProtocolZ21 {
-			z21Enabled = p.Enabled
-		}
-	}
-	out := protocol.RemoteStatus{
-		Protocol:           in.Protocol,
-		Paired:             in.Paired,
-		ClientKey:          in.ClientKey,
-		AllowAllVehicles:   in.AllowAllVehicles,
-		HandsetBrakeSecs:   in.HandsetBrakeSecs,
-		AvailableProtocols: available,
-		Z21ServerEnabled:   z21Enabled,
-		AllowedVehicles:    make([]protocol.RemoteVehicle, 0, len(in.AllowedVehicles)),
-	}
-	if in.Paired {
-		out.PairedAt = protocol.PtrInt64(in.PairedAt)
-		out.LastSeenAt = protocol.PtrInt64(in.LastSeenAt)
-	}
-	for _, v := range in.AllowedVehicles {
-		out.AllowedVehicles = append(out.AllowedVehicles, protocol.RemoteVehicle{
-			VehicleID: v.VehicleID,
-			Addr:      v.Addr,
-		})
-	}
-	if in.PendingReq {
-		out.PendingPairing = &protocol.RemotePendingPairing{
-			Protocol:         in.Protocol,
-			PairingCV3:       in.PairingCV3,
-			PairingCV4:       in.PairingCV4,
-			PairingCode:      in.PairingCode,
-			DisplayLabel:     in.DisplayLabel,
-			ExpiresAt:        in.ExpiresAt,
-			HandsetBrakeSecs: in.HandsetBrakeSecs,
-		}
-	}
-	return out
 }
 
 func writeRemoteError(w http.ResponseWriter, err error) {

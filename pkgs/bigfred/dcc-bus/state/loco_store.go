@@ -39,6 +39,10 @@ type locoEntry struct {
 	commandedSpeed uint8
 	commandedFwd   bool
 	commandedAt    time.Time
+	// drivenBy is the session that set the last speed, "" when unknown.
+	// Functions do not change it. In memory only: after a restart nobody is
+	// known to drive, so a silent handset stops the loco.
+	drivenBy string
 }
 
 // NewLocoStateStore returns an empty authoritative store.
@@ -93,10 +97,44 @@ func (s *LocoStateStore) Snapshot(addr uint16) contract.LocoStateWire {
 	return e.snap
 }
 
+// DrivenBy returns the session that set the loco's last speed, "" when unknown.
+func (s *LocoStateStore) DrivenBy(addr uint16) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	e, ok := s.entries[addr]
+	s.mu.Unlock()
+	if !ok {
+		return ""
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.drivenBy
+}
+
+// Drive is SetSpeed by a driver: sessionID becomes the one who drives the loco.
+func (s *LocoStateStore) Drive(addr uint16, speed uint8, forward bool, userID uint, sessionID, source string) contract.LocoStateWire {
+	e := s.entry(addr)
+	e.mu.Lock()
+	e.drivenBy = sessionID
+	out := e.setSpeedLocked(addr, speed, forward, userID, source)
+	e.mu.Unlock()
+	s.markDirty(addr)
+	return out
+}
+
 // SetSpeed writes a command-authored speed and returns the new snapshot.
 func (s *LocoStateStore) SetSpeed(addr uint16, speed uint8, forward bool, userID uint, source string) contract.LocoStateWire {
 	e := s.entry(addr)
 	e.mu.Lock()
+	out := e.setSpeedLocked(addr, speed, forward, userID, source)
+	e.mu.Unlock()
+	s.markDirty(addr)
+	return out
+}
+
+func (e *locoEntry) setSpeedLocked(addr uint16, speed uint8, forward bool, userID uint, source string) contract.LocoStateWire {
 	e.snap.Address = addr
 	e.snap.Speed = speed
 	e.snap.Forward = forward
@@ -106,10 +144,7 @@ func (s *LocoStateStore) SetSpeed(addr uint16, speed uint8, forward bool, userID
 	e.commandedSpeed = speed
 	e.commandedFwd = forward
 	e.commandedAt = time.Now()
-	out := e.snap
-	e.mu.Unlock()
-	s.markDirty(addr)
-	return out
+	return e.snap
 }
 
 // SetSpeedPreservingUser writes a command-authored speed without changing
@@ -231,6 +266,7 @@ func (s *LocoStateStore) ApplyObservation(o commandstation.LocoObservation, sour
 		if !windowActive {
 			e.snap.ControlledByUserID = 0
 			e.snap.Source = source
+			e.drivenBy = ""
 		}
 		e.snap.At = time.Now().UTC().UnixMilli()
 	}

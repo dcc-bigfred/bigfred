@@ -29,14 +29,9 @@ func NewRegistry(in *inbound.ClientRegistry, wire *WireState) *Registry {
 }
 
 // TouchByDeviceId registers or updates a client keyed by HU device id.
-func (r *Registry) TouchByDeviceId(deviceID string, conn net.Conn, now time.Time) *Client {
+func (r *Registry) TouchByDeviceId(deviceID string, remote net.Addr, now time.Time) *Client {
 	key := inbound.ClientKey(contract.RemoteProtocolWithrottle, deviceID)
-	var remote net.Addr
-	if conn != nil {
-		remote = conn.RemoteAddr()
-	}
 	c := r.inbound.TouchByEndpoint(contract.RemoteProtocolWithrottle, deviceID, remote, now)
-	r.wire.SetConn(key, conn)
 	r.wire.SetDeviceID(key, deviceID)
 	return c
 }

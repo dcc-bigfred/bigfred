@@ -25,6 +25,7 @@
     "audit_roster_vehicle_removed": "{{actorLogin}} hat Fahrzeug „{{vehicle}}“ von der Anlage entfernt",
     "audit_roster_train_added": "{{actorLogin}} hat Zug „{{train}}“ zur Anlage hinzugefügt",
     "audit_roster_train_removed": "{{actorLogin}} hat Zug „{{train}}“ von der Anlage entfernt",
-    "audit_handset_pairing": "{{actorLogin}}: Handset-Pairing {{result}} für Gerät {{deviceId}}"
+    "audit_handset_pairing": "{{actorLogin}}: Kopplung des Handgeräts {{handset}} von {{ip}}: {{result}}",
+    "audit_handset_unpaired": "{{actorLogin}} hat das Handgerät {{name}} ({{handset}}) von {{owner}} getrennt"
   }
 }

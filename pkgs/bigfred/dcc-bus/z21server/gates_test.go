@@ -103,7 +103,7 @@ func TestLogoffUnpairs(t *testing.T) {
 		t.Fatalf("clients=%d", len(clients))
 	}
 	key := clients[0].Key
-	if _, ok, _, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, key, contract.NowMS()); err != nil || !ok {
+	if _, ok, err := store.PairViaCV3CV4(ctx, 1, 2, req.PairingCV3, req.PairingCV4, key, contract.NowMS()); err != nil || !ok {
 		t.Fatalf("pair: ok=%v err=%v", ok, err)
 	}
 	srv.registry.SetPaired(key, &contract.Z21PairingActiveWire{ClientKey: key, UserID: 7})

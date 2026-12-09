@@ -36,6 +36,7 @@ type wireClient struct {
 	sentinelAcquired   bool
 	sentinelThrottleID byte
 	initialBurstSent   bool
+	heartbeatSentAt    time.Time
 }
 
 // NewWireState returns an empty WiThrottle wire-state table.
@@ -100,6 +101,7 @@ func (w *WireState) ResetForNewConn(key string) {
 	c.sentinelAcquired = false
 	c.sentinelThrottleID = 0
 	c.initialBurstSent = false
+	c.heartbeatSentAt = time.Time{}
 }
 
 // Conn returns the TCP connection for key.
@@ -169,6 +171,24 @@ func (w *WireState) MarkInitialBurstSent(key string) {
 	w.client(key).initialBurstSent = true
 }
 
+// HeartbeatReplyDue reports whether the client has gone every without a
+// heartbeat line, and if so counts one as sent at now.
+func (w *WireState) HeartbeatReplyDue(key string, now time.Time, every time.Duration) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c, ok := w.m[key]
+	if !ok {
+		return false
+	}
+	// The handshake carried the first one.
+	first := c.heartbeatSentAt.IsZero()
+	if !first && now.Sub(c.heartbeatSentAt) < every {
+		return false
+	}
+	c.heartbeatSentAt = now
+	return !first
+}
+
 // InitialBurstSent reports whether the initial burst was already sent.
 func (w *WireState) InitialBurstSent(key string) bool {
 	w.mu.Lock()
@@ -235,6 +255,17 @@ func (w *WireState) SetLastSpeed(key string, id byte, addr uint16, speed uint8) 
 		tw.lastSpeed = make(map[uint16]uint8, 4)
 	}
 	tw.lastSpeed[addr] = speed
+}
+
+// ForgetSpeeds drops the cached speeds of all locos of a client.
+func (w *WireState) ForgetSpeeds(key string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if c, ok := w.m[key]; ok {
+		for _, tw := range c.multiThrottle {
+			tw.lastSpeed = nil
+		}
+	}
 }
 
 // LastSpeed returns the cached DCC speed for addr on throttle id.

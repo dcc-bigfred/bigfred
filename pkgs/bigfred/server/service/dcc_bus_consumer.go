@@ -26,6 +26,8 @@ type DccBusEventConsumer struct {
 	hub   *ws.Hub
 	log   *logrus.Logger
 	metrics *metrics.Metrics
+	// handsetsChanged is told when the handsets of a station changed.
+	handsetsChanged func(layoutID, csID uint)
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -39,12 +41,17 @@ func NewDccBusEventConsumer(redis *RedisService, hub *ws.Hub, log *logrus.Logger
 	if log == nil {
 		log = logrus.New()
 	}
-	return &DccBusEventConsumer{redis: redis, hub: hub, log: log}
+	return &DccBusEventConsumer{redis: redis, hub: hub, log: log, handsetsChanged: func(uint, uint) {}}
 }
 
 // SetMetrics wires optional OpenTelemetry recorders for Redis pub/sub events.
 func (c *DccBusEventConsumer) SetMetrics(m *metrics.Metrics) {
 	c.metrics = m
+}
+
+// SetHandsetsChanged registers who rebuilds the handset lists. Call before Start.
+func (c *DccBusEventConsumer) SetHandsetsChanged(fn func(layoutID, csID uint)) {
+	c.handsetsChanged = fn
 }
 
 // Start spins the pub/sub subscriber. The pattern `dcc-bus:evt:*`
@@ -102,7 +109,7 @@ func (c *DccBusEventConsumer) run(ctx context.Context, sub *redis.PubSub) {
 // follows `dcc-bus:evt:<layoutId>:<csId>` so we can scope the
 // broadcast to a single layout.
 func (c *DccBusEventConsumer) dispatch(ctx context.Context, msg *redis.Message) {
-	layoutID, _ := parseEventChannel(msg.Channel)
+	layoutID, csID := parseEventChannel(msg.Channel)
 	if layoutID == 0 {
 		return
 	}
@@ -120,7 +127,7 @@ func (c *DccBusEventConsumer) dispatch(ctx context.Context, msg *redis.Message) 
 		if c.metrics != nil {
 			c.metrics.RecordDccBusConsumerEvent(env.Type)
 		}
-		c.fanEnvelope(layoutID, env.Type, env.ID, env.Payload, msg.Payload)
+		c.fanEnvelope(layoutID, csID, env.Type, env.ID, env.Payload, msg.Payload)
 		return
 	}
 	c.log.WithField("channel", msg.Channel).Debug("dcc-bus evt: ignored non-envelope")
@@ -134,14 +141,14 @@ func (c *DccBusEventConsumer) dispatch(ctx context.Context, msg *redis.Message) 
 //   - system.estop.audit
 //   - daemon.started / .stopped / .degraded
 //   - takeover events the daemon may emit in a future milestone
-func (c *DccBusEventConsumer) fanEnvelope(layoutID uint, eventType, id string, payload json.RawMessage, raw string) {
+func (c *DccBusEventConsumer) fanEnvelope(layoutID, csID uint, eventType, id string, payload json.RawMessage, raw string) {
 	switch eventType {
 	case "system.estop.audit", "daemon.started", "daemon.stopped", "daemon.degraded":
 		c.hub.BroadcastToLayout(layoutID, "dcc-bus."+strings.TrimPrefix(eventType, "system."), payload)
-	case contract.RemoteClientsChangedEvent:
-		// Admin-only: the snapshot carries IPs and user logins for every
-		// connected handset. Non-admin operators must not see it.
-		c.hub.BroadcastToLayoutAdmins(layoutID, "remote.clientsChanged", payload)
+	case contract.RemoteClientsChangedEvent, contract.RemoteHandsetChangedEvent:
+		// The snapshot itself is not passed on: HandsetFeed joins it with the
+		// sessions and reports and decides who may see what.
+		c.handsetsChanged(layoutID, csID)
 	default:
 		// Unrouted frames are not broadcast but still logged so a
 		// daemon emitting a new event type is visible in dev logs.

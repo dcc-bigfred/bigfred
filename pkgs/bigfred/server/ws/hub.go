@@ -202,6 +202,17 @@ func (h *Hub) OnlineUsers(layoutID uint) []onlineUser {
 	return out
 }
 
+// OnlineUserIDs returns the ids of the users connected to a layout.
+func (h *Hub) OnlineUserIDs(layoutID uint) []uint {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]uint, 0, len(h.online[layoutID]))
+	for _, u := range h.online[layoutID] {
+		out = append(out, u.UserID)
+	}
+	return out
+}
+
 // LayoutOnlineCounts returns deduplicated online user counts per layout.
 // Implements metrics.PresenceReader.
 func (h *Hub) LayoutOnlineCounts() map[uint]int {

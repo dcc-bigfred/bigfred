@@ -10,7 +10,9 @@ import (
 	"github.com/dcc-bigfred/bigfred/pkgs/bigfred/contract"
 )
 
-// HandleRadioStop runs the hybrid halt (§4.6.1a).
+// HandleRadioStop runs the hybrid halt (§4.6.1a), then tells the handsets.
+// Every Radio Stop ends up here, whoever triggered it, so this is the only place
+// that notifies them.
 func (r *Router) HandleRadioStop(ctx context.Context) {
 	addrs := r.applyEStopAll(ctx, "radio_stop")
 
@@ -26,6 +28,8 @@ func (r *Router) HandleRadioStop(ctx context.Context) {
 		}
 		r.applyEmergencyStop(ctx, sess.UserID, "", targets, "radio_stop", true)
 	}
+
+	r.locoObservers.NotifyRadioStop(ctx)
 
 	_ = r.redis.Publish(ctx, "system.radio_stop.ack", contract.RadioStopAckWire{
 		CommandStationID: r.commandStationID,

@@ -12,6 +12,7 @@ import (
 type RemoteProtocol interface {
 	Name() string
 	LocoStateObserver
+	RadioStopObserver
 	Run(ctx context.Context) error
 }
 

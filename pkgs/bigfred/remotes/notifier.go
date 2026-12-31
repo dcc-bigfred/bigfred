@@ -44,6 +44,19 @@ func (n *LocoStateNotifier) Notify(ctx context.Context, snap contract.LocoStateW
 	}
 }
 
+// NotifyRadioStop tells every registered observer that implements
+// RadioStopObserver about a Radio Stop.
+func (n *LocoStateNotifier) NotifyRadioStop(ctx context.Context) {
+	if n == nil {
+		return
+	}
+	for _, obs := range n.snapshot() {
+		if rs, ok := obs.(RadioStopObserver); ok {
+			rs.OnRadioStop(ctx)
+		}
+	}
+}
+
 func (n *LocoStateNotifier) snapshot() []LocoStateObserver {
 	n.mu.RLock()
 	defer n.mu.RUnlock()

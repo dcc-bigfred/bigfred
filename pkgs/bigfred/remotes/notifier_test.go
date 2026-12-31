@@ -41,3 +41,29 @@ func TestLocoStateNotifierAnyRegistered(t *testing.T) {
 		t.Fatal("registered observer should be visible")
 	}
 }
+
+type radioStopObserver struct {
+	recordingObserver
+	stops int
+}
+
+func (o *radioStopObserver) OnRadioStop(context.Context) { o.stops++ }
+
+func TestLocoStateNotifierRadioStop(t *testing.T) {
+	t.Parallel()
+	var none *remotes.LocoStateNotifier
+	none.NotifyRadioStop(context.Background())
+
+	n := remotes.NewLocoStateNotifier()
+	obs := &radioStopObserver{}
+	n.Register(&recordingObserver{}) // does not listen for radio stops
+	n.Register(obs)
+	n.Register(obs)
+	n.NotifyRadioStop(context.Background())
+	if obs.stops != 1 {
+		t.Fatalf("radio stops = %d, want 1", obs.stops)
+	}
+	if obs.count != 0 {
+		t.Fatalf("loco updates = %d, want 0", obs.count)
+	}
+}

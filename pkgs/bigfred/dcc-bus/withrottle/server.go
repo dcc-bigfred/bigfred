@@ -514,6 +514,35 @@ func (s *Server) OnLocoStateChanged(ctx context.Context, snap contract.LocoState
 	}
 }
 
+// OnRadioStop sends PPA0 and, right after it, PPA1 to every connected handset.
+//
+// WiThrottle has no message for "all locos stopped"; PPA0 (track power off) is
+// the one that handsets sound an alarm for. A Radio Stop leaves the power on and
+// anybody may drive again at once, so PPA1 follows: a throttle app must not keep
+// showing "power off", and the next Radio Stop must be a new alarm. The greeting
+// stays PPA1 for the same reason.
+//
+// One goroutine per handset keeps the order of the two lines and keeps a stuck
+// connection (up to writeTimeout) away from the caller and the other handsets.
+func (s *Server) OnRadioStop(context.Context) {
+	p := s.protoServer()
+	if p == nil {
+		return
+	}
+	for _, client := range s.registry.Snapshot() {
+		if client.Protocol != contract.RemoteProtocolWithrottle {
+			continue // the registry is shared with the other gateways
+		}
+		go func(id drive.ClientID) {
+			for _, line := range []string{"PPA0", "PPA1"} {
+				if err := p.SendTo(id, line); err != nil {
+					return // disconnected meanwhile
+				}
+			}
+		}(drive.ClientID(client.Key))
+	}
+}
+
 func buildLocoNotify(throttleID byte, locoKey string, snap contract.LocoStateWire, speedSteps uint) []string {
 	id := string(throttleID)
 	speed := wireSpeedFromDCC(snap.Speed, speedSteps)

@@ -46,6 +46,13 @@ type LocoStateObserver interface {
 	OnLocoStateChanged(ctx context.Context, snap contract.LocoStateWire, originClientKey string)
 }
 
+// RadioStopObserver is told after a layout-wide Radio Stop has stopped the
+// locomotives. Implementations tell every connected handset, paired or not, and
+// must not wait for a slow one.
+type RadioStopObserver interface {
+	OnRadioStop(ctx context.Context)
+}
+
 // ClientsSnapshotPublisher stores and fans out handset presence snapshots.
 type ClientsSnapshotPublisher interface {
 	PublishClientsSnapshot(ctx context.Context, snap contract.RemoteClientsSnapshotWire) error

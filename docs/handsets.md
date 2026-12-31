@@ -215,7 +215,7 @@ decided per session, not per user.
 | A handset goes silent (idle brake, lost heartbeat) | What it subscribed to and the user's moving locos in its scope, **except** locos another live session drives. With the dead-man action of the vehicle |
 | A handset disconnects, signs off, is unpaired or selects another loco; a tab closes | Every loco it was the last to hold, and every loco it drove that others still hold. DCC emergency stop, no horn |
 | The user's last browser tab closes | The user's locos, except those a live handset drives. With the dead-man action |
-| Radio stop | Everything |
+| Radio stop | Everything. Every handset is told, see [Radio stop](#radio-stop) |
 
 "Live" means the driving session still holds its lease on the loco.
 
@@ -230,6 +230,28 @@ Two per-user rules stay as they were:
 Code: `dcc-bus/state/loco_store.go` (`Drive`, `DrivenBy`), `dcc-bus/cmd/handset_drive.go`
 (`drivenByOther`), `dcc-bus/slotlease/leaser.go` (`stopIfDriver`). Tests:
 `dcc-bus/cmd/driver_test.go`.
+
+## Radio stop
+
+After a radio stop from the web UI or from a handset, `dcc-bus` first stops the locos
+and then tells every connected handset, paired or not, so that it can sound an alarm:
+
+| Protocol | Messages, one right after the other |
+|---|---|
+| WiThrottle | `PPA0`, `PPA1` |
+| Z21 (clients with the driving broadcasts on, flag `0x00000001`) | `LAN_X_BC_STOPPED`, `LAN_X_BC_TRACK_POWER_ON` |
+
+- **A radio stop does not cut the track power**, and anybody may drive again at once.
+  WiThrottle has no message for "all locos stopped"; `PPA0` ("track power off") is the
+  nearest. The second message ends the stop, so that no app keeps showing "power off"
+  and the next radio stop is a new alarm.
+- The greeting of a new connection always says "power on" (`PPA1`).
+- "Track power off" of a paired Z21 handset is a radio stop. A WiThrottle handset cannot
+  trigger one: BigFred ignores its `PPA` commands.
+- A handset with a stuck connection delays neither the stop nor the other handsets.
+
+Code: `dcc-bus/cmd/radio_stop.go`, `OnRadioStop` in `dcc-bus/withrottle/server.go` and
+`dcc-bus/z21server/track_control.go`.
 
 ## Limits
 

@@ -39,15 +39,31 @@ func buildBCTrackPowerReply(on bool) []byte {
 }
 
 func (s *Server) broadcastTrackPower(on bool) {
+	s.broadcastDriving(buildBCTrackPowerReply(on))
+}
+
+// OnRadioStop broadcasts LAN_X_BC_STOPPED and, right after it,
+// LAN_X_BC_TRACK_POWER_ON. The first is the truth about a Radio Stop: the locos
+// stopped, the track power stayed on. The second ends the stop for the handset, as
+// BigFred takes drive commands again at once. Without it a handset would wait in
+// its STOP state for a power-on that not every command station can confirm.
+func (s *Server) OnRadioStop(context.Context) {
+	s.broadcastDriving(buildBCStoppedReply(), buildBCTrackPowerReply(true))
+}
+
+// broadcastDriving sends pkts, in order, to every client that enabled the driving
+// broadcasts.
+func (s *Server) broadcastDriving(pkts ...[]byte) {
 	if s.protoServer() == nil && s.conn == nil {
 		return
 	}
-	pkt := buildBCTrackPowerReply(on)
 	for _, client := range s.registry.Snapshot() {
 		if s.registry.BroadcastFlags(client.Key)&broadcastFlagDriving == 0 {
 			continue
 		}
-		_ = s.writeUDP(&client.Addr, client.Key, pkt)
+		for _, pkt := range pkts {
+			_ = s.writeUDP(&client.Addr, client.Key, pkt)
+		}
 	}
 }
 
@@ -90,6 +106,10 @@ func (s *Server) handleSetStop(ctx context.Context, remote *net.UDPAddr, client 
 	_ = s.writeUDP(remote, client.Key, buildBCStoppedReply())
 }
 
+// handleTrackPowerOff turns "track power off" of a handset into a Radio Stop. The
+// handsets hear about it from OnRadioStop, when the command comes back over the
+// layout channel; a broadcast here would be a second one, and a wrong one, as the
+// power stays on.
 func (s *Server) handleTrackPowerOff(ctx context.Context, client *Client) {
 	p, ok := s.registry.Paired(client.Key)
 	if !ok || s.cfg.Drive == nil {
@@ -105,7 +125,6 @@ func (s *Server) handleTrackPowerOff(ctx context.Context, client *Client) {
 			"userId": p.UserID,
 		}).Info("z21 handset radio stop")
 	}
-	s.broadcastTrackPower(false)
 }
 
 func (s *Server) handleTrackPowerOn(ctx context.Context, client *Client) {
